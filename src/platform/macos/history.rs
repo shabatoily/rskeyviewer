@@ -55,7 +55,7 @@ impl Page {
 pub(super) struct History {
     window: OnceCell<Retained<NSWindow>>,
     page: RefCell<Page>,
-    busy: Cell<bool>,
+    pub(super) busy: Cell<bool>,
     ticking: Cell<bool>,
 }
 impl History {
@@ -254,7 +254,7 @@ impl Viewer {
         drop(p);
         self.history.refresh()
     }
-    fn job<T: Send + 'static>(
+    pub(super) fn job<T: Send + 'static>(
         &self,
         task: impl FnOnce() -> io::Result<T> + Send + 'static,
         done: impl FnOnce(&Viewer, io::Result<T>) + Send + 'static,
@@ -280,7 +280,7 @@ impl Viewer {
             })
         });
     }
-    fn reload(&self) {
+    pub(super) fn reload(&self) {
         let dir = self.dir();
         self.job(
             move || storage::list(&dir),
@@ -320,7 +320,7 @@ impl Viewer {
             },
         )
     }
-    fn confirm(&self, message: &str) -> bool {
+    pub(super) fn confirm(&self, message: &str) -> bool {
         let alert = NSAlert::new(self.window.mtm());
         alert.setMessageText(&NSString::from_str(message));
         alert.addButtonWithTitle(ns_string!("Cancel"));
@@ -356,7 +356,7 @@ impl Viewer {
             },
         )
     }
-    fn restart(&self) {
+    pub(super) fn restart(&self) {
         let mut s = self.state.borrow_mut();
         s.session = Session::default();
         s.kps = Kps::default();

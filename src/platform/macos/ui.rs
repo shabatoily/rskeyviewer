@@ -1,7 +1,7 @@
 use super::*;
 use crate::layout::{HEIGHT, WIDTH};
 use objc2::{runtime::AnyObject, sel};
-const BAR: i32 = 84;
+const BAR: i32 = 116;
 pub(super) fn rect(x: i32, y: i32, w: i32, h: i32) -> NSRect {
     NSRect::new(NSPoint::new(x as _, y as _), NSSize::new(w as _, h as _))
 }
@@ -18,6 +18,8 @@ define_class!(
         fn draw(&self,_:NSRect){with_view(|v|v.draw())}
         #[unsafe(method(editLayout:))]
         fn edit_layout(&self,_:&AnyObject){with_view(Viewer::edit)}
+        #[unsafe(method(switchPreset:))]
+        fn switch_preset(&self,_:&AnyObject){with_view(|v|v.preset(11))}
         #[unsafe(method(showHistory:))]
         fn history(&self,_:&AnyObject){with_view(Viewer::show_history)}
         #[unsafe(method(quitApp:))]
@@ -36,12 +38,25 @@ define_class!(
                 let State{layout,editor,..}=&mut *s;
                 let Some(e)=editor else{return};
                 if e.batch.is_some(){return}
+                if (706..840).contains(&x)&&(-39..-9).contains(&y){
+                    e.drag=None;
+                    e.preview.update(true,false,v.start.elapsed());v.redraw();return
+                }
                 e.selected=layout.tiles.iter().rposition(|t|t.contains(x,y));
                 e.drag=e.selected.map(|i|{
                     let t=&layout.tiles[i];
                     (t.clone(),x,y,x>=t.x+t.w-14&&y>=t.y+t.h-14)
                 });
                 v.redraw();
+            })
+        }
+        #[unsafe(method(mouseUp:))]
+        fn up(&self,_:&NSEvent){
+            with_view(|v|{
+                if let Some(e)=&mut v.state.borrow_mut().editor{
+                    e.drag=None;
+                    if e.preview.update(false,false,v.start.elapsed()){v.redraw()}
+                }
             })
         }
         #[unsafe(method(mouseDragged:))]
@@ -100,7 +115,7 @@ impl Canvas {
         })
     }
 }
-const BUTTONS: [&str; 11] = [
+const BUTTONS: [&str; 19] = [
     "Add keys",
     "Remove",
     "Grid",
@@ -112,6 +127,14 @@ const BUTTONS: [&str; 11] = [
     "Cancel",
     "Done",
     "Undo batch",
+    "Switch…",
+    "New",
+    "Duplicate",
+    "Rename",
+    "Delete",
+    "All keys…",
+    "Selected…",
+    "Use common",
 ];
 type Controls = (
     Retained<NSWindow>,
@@ -151,11 +174,16 @@ pub(super) fn create(mtm: MainThreadMarker) -> Result<Controls, &'static str> {
         if (2..=7).contains(&i) {
             button.setButtonType(NSButtonType::PushOnPushOff)
         }
-        let width = [96, 84, 60, 74, 58, 76, 88, 96, 80, 70, 116][i];
+        if i == 11 {
+            x = 8;
+        }
+        let width = [
+            96, 84, 60, 74, 58, 76, 88, 96, 80, 70, 116, 106, 68, 106, 96, 82, 112, 116, 134,
+        ][i];
         button.setFrame(if i == 10 {
-            rect(730, 44, width, 30)
+            rect(730, 77, width, 30)
         } else {
-            rect(x, 8, width, 32)
+            rect(x, if i > 10 { 42 } else { 8 }, width, 32)
         });
         x += width;
         canvas.addSubview(&button);
@@ -167,6 +195,7 @@ pub(super) fn create(mtm: MainThreadMarker) -> Result<Controls, &'static str> {
     let menu = NSMenu::new(mtm);
     for (title, action) in [
         (ns_string!("Edit layout"), sel!(editLayout:)),
+        (ns_string!("Switch preset…"), sel!(switchPreset:)),
         (ns_string!("Statistics & history"), sel!(showHistory:)),
         (ns_string!("Quit"), sel!(quitApp:)),
     ] {
@@ -200,8 +229,19 @@ impl Viewer {
         self.window.makeFirstResponder(Some(&self.canvas));
     }
     fn action(&self, tag: isize) {
+        if tag >= 16 {
+            return self.style(tag);
+        }
+        if tag >= 11 {
+            return self.preset(tag);
+        }
         let mut s = self.state.borrow_mut();
-        let State { layout, editor, .. } = &mut *s;
+        let State {
+            layout,
+            editor,
+            presets,
+            ..
+        } = &mut *s;
         let Some(e) = editor else { return };
         e.message.clear();
         e.drag = None;
@@ -227,10 +267,15 @@ impl Viewer {
             8 | 9 => {
                 if tag == 8 {
                     *layout = e.original.clone()
-                } else if let Err(err) = layout.save(&self.path) {
-                    e.message = format!("Save failed: {err}");
-                    self.redraw();
-                    return;
+                } else {
+                    let mut next = presets.clone();
+                    next.update(layout.clone());
+                    if let Err(err) = next.save(&self.path) {
+                        e.message = format!("Save failed: {err}");
+                        self.redraw();
+                        return;
+                    }
+                    *presets = next;
                 }
                 if layout.tiles.is_empty() {
                     *e = Editor {
@@ -269,7 +314,7 @@ impl Viewer {
         }
         for (i, b) in self.buttons.iter().enumerate() {
             b.setHidden(!edit || i == 10 && !batch);
-            b.setEnabled(!batch || i != 1);
+            b.setEnabled(!batch || (i != 1 && i <= 10));
         }
         self.buttons[0].setTitle(if batch {
             ns_string!("Finish")
@@ -282,6 +327,12 @@ impl Viewer {
                 .zip([l.grid, l.counts, l.kps, l.top, l.clear, l.passthrough])
         {
             b.setState(on as _);
+        }
+        if edit {
+            self.window.setTitle(&NSString::from_str(&format!(
+                "rskeyviewer · {}",
+                s.presets.active
+            )))
         }
         let clear = l.clear && !edit;
         let pass = l.passthrough && !edit;
@@ -315,7 +366,16 @@ impl Viewer {
     }
 }
 pub(super) fn text(value: &str, area: NSRect, size: f64, color: &NSColor) {
-    let font = NSFont::boldSystemFontOfSize(size);
+    styled_text(value, area, size, color, "System")
+}
+fn styled_text(value: &str, area: NSRect, size: f64, color: &NSColor, name: &str) {
+    let size = size.min(area.size.height * 0.8);
+    let font = if name == "System" {
+        None
+    } else {
+        NSFont::fontWithName_size(&NSString::from_str(name), size)
+    }
+    .unwrap_or_else(|| NSFont::boldSystemFontOfSize(size));
     let string = NSString::from_str(value);
     // AppKit의 글꼴과 색상 속성은 각각 NSFont, NSColor 객체를 요구
     unsafe {
@@ -324,6 +384,15 @@ pub(super) fn text(value: &str, area: NSRect, size: f64, color: &NSColor) {
             &[&font, color],
         );
         let dim = string.sizeWithAttributes(Some(&attrs));
+        if dim.width > area.size.width && size > 6. {
+            return styled_text(
+                value,
+                area,
+                (size * area.size.width / dim.width).floor().max(6.),
+                color,
+                name,
+            );
+        }
         string.drawAtPoint_withAttributes(
             NSPoint::new(
                 area.origin.x + (area.size.width - dim.width) * 0.5,
@@ -367,7 +436,12 @@ impl Viewer {
             } else {
                 "Drag to move • Drag the corner to resize • RS Keys in the menu bar opens this editor"
             };
-            text(hint, rect(12, 44, 708, 28), 13., &NSColor::labelColor());
+            text(hint, rect(12, 78, 696, 28), 13., &NSColor::labelColor());
+            if e.batch.is_none() {
+                let a = rect(718, 77, 134, 30);
+                fill(a, &NSColor::controlBackgroundColor(), 7.);
+                text("Hold to preview", a, 13., &NSColor::labelColor());
+            }
             fill(
                 rect(12, BAR, WIDTH, HEIGHT),
                 &NSColor::underPageBackgroundColor(),
@@ -386,40 +460,54 @@ impl Viewer {
         for (i, t) in s.layout.tiles.iter().enumerate() {
             let key = &s.keys[t.code as usize];
             let selected = s.editor.as_ref().is_some_and(|e| e.selected == Some(i));
-            let active = !edit
-                && match key.remaining(now) {
-                    None => true,
-                    Some(Duration::ZERO) => false,
-                    Some(delay) => {
-                        self.schedule(now + delay);
-                        true
-                    }
-                };
+            let source = s.editor.as_ref().map_or(key, |e| &e.preview);
+            let fade = t.style.fade_ms.or(s.layout.style.fade_ms).unwrap_or(0);
+            let (amount, next) = source.intensity(now, fade);
+            if let Some(delay) = next {
+                self.schedule(now + delay)
+            }
             let x = t.x + 12;
             let y = t.y + y0;
             let a = rect(x, y, t.w, t.h);
             if !self.canvas.needsToDrawRect(a) {
                 continue;
             }
-            let color = if active || selected {
-                NSColor::systemBlueColor()
+            let style = t.style.resolve(&s.layout.style);
+            let fg = appearance::blend(style.foreground, amount);
+            let width = style.width.map(|v| f64::from(v.unwrap_or_default()));
+            let inset = (width[0] * (1. - amount) + width[1] * amount).round() as i32;
+            if inset > 0 {
+                fill(a, &appearance::blend(style.border, amount), 7.)
+            }
+            fill(
+                rect(x + inset, y + inset, t.w - inset * 2, t.h - inset * 2),
+                &appearance::blend(style.background, amount),
+                (7 - inset) as f64,
+            );
+            let extra = if s.layout.counts {
+                (t.h / 3).clamp(16, 56)
             } else {
-                NSColor::darkGrayColor()
+                0
             };
-            fill(a, &color, 7.);
-            let extra = if s.layout.counts { 16 } else { 0 };
-            let label = labels::name(t.code);
-            let size = ((t.w - 6) as f64 / (label.chars().count() as f64 * 0.7)).clamp(9., 20.);
-            text(label, rect(x, y, t.w, t.h - extra), size, &white);
+            let area = |top, height| rect(x + inset + 1, top, t.w - 2 * inset - 2, height);
+            styled_text(
+                labels::name(t.code),
+                area(y + inset, t.h - extra - 2 * inset),
+                f64::from(style.size[0].unwrap_or(20)),
+                &fg,
+                style.font_name(0),
+            );
             if s.layout.counts {
-                text(
+                styled_text(
                     &s.session.record.count(t.code).to_string(),
-                    rect(x, y + t.h - 20, t.w, 16),
-                    12.,
-                    &white,
+                    area(y + t.h - extra - inset, extra),
+                    f64::from(style.size[1].unwrap_or(12)),
+                    &fg,
+                    style.font_name(1),
                 );
             }
             if selected {
+                fill(rect(x, y, t.w, 3), &NSColor::systemOrangeColor(), 1.);
                 fill(rect(x + t.w - 10, y + t.h - 10, 8, 8), &white, 2.)
             }
         }

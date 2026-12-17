@@ -3,6 +3,7 @@ mod layout;
 #[cfg(target_os = "macos")]
 #[path = "platform/macos/mod.rs"]
 mod platform;
+mod presets;
 mod stats;
 mod storage;
 

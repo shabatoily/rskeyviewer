@@ -1,10 +1,13 @@
+use crate::presets::Style;
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::Path};
+use std::io;
 
 pub const WIDTH: i32 = 840;
 pub const HEIGHT: i32 = 560;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Tile {
+    #[serde(default)]
+    pub style: Style,
     pub code: u16,
     pub x: i32,
     pub y: i32,
@@ -28,6 +31,8 @@ impl Tile {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Layout {
+    #[serde(default = "Style::standard")]
+    pub style: Style,
     pub tiles: Vec<Tile>,
     pub grid: bool,
     pub top: bool,
@@ -39,6 +44,7 @@ pub struct Layout {
 impl Default for Layout {
     fn default() -> Self {
         Self {
+            style: Style::standard(),
             tiles: vec![],
             grid: true,
             top: true,
@@ -63,6 +69,7 @@ impl Layout {
                 {
                     let index = self.tiles.len();
                     self.tiles.push(Tile {
+                        style: Style::default(),
                         code,
                         x,
                         y,
@@ -75,12 +82,8 @@ impl Layout {
         }
         Err("No free space. Move or resize a key.")
     }
-    pub fn load(path: &Path) -> io::Result<Self> {
-        let bytes = match fs::read(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            other => other?,
-        };
-        let layout: Self = serde_json::from_slice(&bytes)?;
+    pub fn validate(&self) -> io::Result<()> {
+        let layout = self;
         for (i, t) in layout.tiles.iter().enumerate() {
             if t.code >= 128
                 || layout.tiles[..i].iter().any(|a| a.code == t.code)
@@ -95,15 +98,7 @@ impl Layout {
                 ));
             }
         }
-        Ok(layout)
-    }
-    pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?
-        }
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        fs::rename(tmp, path)
+        Ok(())
     }
 }
 #[cfg(test)]
@@ -124,15 +119,17 @@ mod tests {
     }
     #[test]
     fn restore_and_validate() {
+        use crate::presets::Presets;
+        use std::fs;
         let p = std::env::temp_dir().join(format!("rskey-{}.json", std::process::id()));
         let mut l = Layout::default();
         l.add(56).unwrap();
         l.passthrough = true;
-        l.save(&p).unwrap();
-        assert_eq!(Layout::load(&p).unwrap(), l);
+        fs::write(&p, serde_json::to_vec(&l).unwrap()).unwrap();
+        assert_eq!(Presets::load(&p).unwrap().current(), &l);
         l.tiles[0].code = 128;
-        l.save(&p).unwrap();
-        assert!(Layout::load(&p).is_err());
+        fs::write(&p, serde_json::to_vec(&l).unwrap()).unwrap();
+        assert!(Presets::load(&p).is_err());
         fs::remove_file(p).unwrap();
     }
 }

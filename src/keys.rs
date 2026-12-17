@@ -20,10 +20,31 @@ impl Key {
         if down {
             // 한 프레임 안에 끝나는 탭도 보이도록 표시만 연장
             self.visible_until = now + Duration::from_millis(32);
+        } else {
+            self.visible_until = self.visible_until.max(now);
         }
         true
     }
 
+    pub fn intensity(&self, now: Duration, fade: u16) -> (f64, Option<Duration>) {
+        match self.remaining(now) {
+            None => (1., None),
+            Some(delay) if !delay.is_zero() => (1., Some(delay)),
+            _ if fade > 0 && !self.visible_until.is_zero() => {
+                let duration = Duration::from_millis(fade.into());
+                let left = duration.saturating_sub(now.saturating_sub(self.visible_until));
+                if !left.is_zero() {
+                    (
+                        left.as_secs_f64() / duration.as_secs_f64(),
+                        Some(left.min(Duration::from_millis(16))),
+                    )
+                } else {
+                    (0., None)
+                }
+            }
+            _ => (0., None),
+        }
+    }
     pub fn remaining(&self, now: Duration) -> Option<Duration> {
         (!self.held).then(|| self.visible_until.saturating_sub(now))
     }
@@ -105,4 +126,18 @@ fn sliding_second() {
     );
     assert_eq!(k.count(), 2);
     assert_eq!(k.expire(Duration::from_millis(2100)), None);
+}
+
+#[test]
+fn fade_stops_and_repress_overrides_it() {
+    let mut k = Key::default();
+    let ms = Duration::from_millis;
+    k.update(true, false, ms(0));
+    k.update(false, false, ms(80));
+    assert_eq!(k.intensity(ms(80), 0), (0., None));
+    assert_eq!(k.intensity(ms(130), 100).0, 0.5);
+    k.update(true, false, ms(131));
+    assert_eq!(k.intensity(ms(150), 100), (1., None));
+    k.update(false, false, ms(200));
+    assert_eq!(k.intensity(ms(300), 100), (0., None));
 }

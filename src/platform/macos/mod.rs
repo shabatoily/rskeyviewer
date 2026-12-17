@@ -1,3 +1,5 @@
+mod appearance;
+use crate::presets::{Presets, Style};
 mod history;
 use crate::{stats::Session, storage};
 mod labels;
@@ -37,7 +39,13 @@ define_class!(
         #[unsafe(method(applicationShouldTerminate:))]
         fn terminate(&self, _: &NSApplication) -> NSApplicationTerminateReply {
             let mut reply = NSApplicationTerminateReply::TerminateNow;
-            with_view(|v| reply = v.finish(true));
+            with_view(|v| {
+                reply = if v.prepare_quit() {
+                    v.finish(true)
+                } else {
+                    NSApplicationTerminateReply::TerminateCancel
+                }
+            });
             reply
         }
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
@@ -49,6 +57,7 @@ define_class!(
 
 #[derive(Default)]
 struct Editor {
+    preview: Key,
     original: Layout,
     selected: Option<usize>,
     batch: Option<usize>,
@@ -56,6 +65,7 @@ struct Editor {
     message: String,
 }
 struct State {
+    presets: Presets,
     layout: Layout,
     editor: Option<Editor>,
     keys: [Key; 128],
@@ -64,6 +74,7 @@ struct State {
 }
 impl State {
     fn resume(&mut self, now: Duration) {
+        self.session.record.preset.clone_from(&self.presets.active);
         if self.editor.is_none() && !self.layout.tiles.is_empty() && !self.session.stopped {
             for t in &self.layout.tiles {
                 self.session.record.register(t.code)
@@ -186,8 +197,9 @@ pub fn run() -> Result<(), &'static str> {
     let mtm = MainThreadMarker::new().ok_or("Main thread required")?;
     let path = PathBuf::from(std::env::var_os("HOME").ok_or("Missing home directory")?)
         .join("Library/Application Support/rskeyviewer/settings.json");
-    let layout = Layout::load(&path)
+    let presets = Presets::load(&path)
         .map_err(|_| "Unable to read settings.json. Original settings preserved.")?;
+    let layout = presets.current().clone();
     if !CGPreflightListenEventAccess() && !CGRequestListenEventAccess() {
         return Err(
             "Allow Input Monitoring in System Settings > Privacy & Security, then restart rskeyviewer.",
@@ -218,6 +230,7 @@ pub fn run() -> Result<(), &'static str> {
     window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     let empty = layout.tiles.is_empty();
     let state = State {
+        presets,
         layout,
         editor: None,
         keys: std::array::from_fn(|_| Key::default()),
@@ -260,6 +273,7 @@ mod tests {
     #[test]
     fn only_new_registered_presses_count_outside_editor() {
         let mut s = State {
+            presets: Presets::default(),
             layout: Layout::default(),
             editor: None,
             keys: std::array::from_fn(|_| Key::default()),
@@ -301,6 +315,7 @@ mod tests {
         archive.pause(Duration::from_secs(3600));
         let path = storage::save(&dir, &archive.record).unwrap();
         let mut s = State {
+            presets: Presets::default(),
             layout: Layout::default(),
             editor: None,
             keys: std::array::from_fn(|_| Key::default()),

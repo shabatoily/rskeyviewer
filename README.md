@@ -24,6 +24,15 @@ cargo run --release
 
 배치와 옵션은 `~/Library/Application Support/rskeyviewer/settings.json`에 저장. 편집 중에는 집계를 멈추고 KPS 초기화.
 
+## 프리셋과 외형
+
+- 편집 창 제목에 현재 프리셋 이름 표시. **New**로 빈 프리셋 생성, **Duplicate**로 복제, **Rename**으로 이름 변경, **Delete**로 삭제. 마지막 프리셋 삭제 시 빈 Default 생성.
+- **Switch** 또는 **RS Keys → Switch preset**으로 전환. 입력이 있는 기존 세션은 전환 전에 저장하고 새 집계 시작. 이미 저장한 기록의 프리셋 이름은 변경·삭제 후에도 유지.
+- **All keys**에서 공통 설정 변경. 키 선택 후 **Selected**로 개별 조정, **Use common**으로 개별 설정 해제.
+- **Normal / Pressed**에서 배경색, 문자색, 테두리 색과 두께 조절. 키와 카운트의 글꼴 및 크기는 별도 설정. **Release fade**는 키 해제 효과의 지속 시간으로 기본값 0ms.
+- **Apply**로 편집 화면에 반영하고 **Hold to preview**를 누른 채 눌림 상태 확인. 놓으면 해제 효과 재생. 미리보기는 통계에서 제외. **Done**으로 저장.
+- 기존 단일 배치는 Default로 불러오고 첫 저장 시 프리셋 형식으로 전환. 이전 버전으로 돌아갈 경우를 대비해 기존 설정 파일 보관 권장.
+
 ## 통계와 기록
 
 - **RS Keys → Statistics & history**에서 현재 세션의 초별 입력량과 키별 횟수·비율 확인. 통계 창을 닫아도 집계 유지.

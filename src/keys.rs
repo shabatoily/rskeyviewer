@@ -2,6 +2,7 @@ use std::time::Duration;
 
 #[derive(Default)]
 pub struct Key {
+    pub count: u64,
     held: bool,
     visible_until: Duration,
 }
@@ -19,6 +20,7 @@ impl Key {
         self.held = down;
         if down {
             // 한 프레임 안에 끝나는 탭도 보이도록 표시만 연장
+            self.count += 1;
             self.visible_until = now + Duration::from_millis(32);
         }
         true
@@ -69,4 +71,40 @@ mod tests {
         assert!(!k.update(true, true, START));
         assert!(k.update(true, false, START));
     }
+}
+
+#[derive(Default)]
+pub struct Kps(std::collections::VecDeque<Duration>);
+impl Kps {
+    pub fn push(&mut self, now: Duration) {
+        self.expire(now);
+        self.0.push_back(now)
+    }
+    pub fn expire(&mut self, now: Duration) -> Option<Duration> {
+        while let Some(first) = self.0.front() {
+            let end = *first + Duration::from_secs(1);
+            if end > now {
+                return Some(end - now);
+            }
+            self.0.pop_front();
+        }
+        None
+    }
+    pub fn count(&self) -> usize {
+        self.0.len()
+    }
+}
+#[test]
+fn sliding_second() {
+    let mut k = Kps::default();
+    for ms in [200, 200, 900, 1100] {
+        k.push(Duration::from_millis(ms))
+    }
+    assert_eq!(k.count(), 4);
+    assert_eq!(
+        k.expire(Duration::from_millis(1200)),
+        Some(Duration::from_millis(700))
+    );
+    assert_eq!(k.count(), 2);
+    assert_eq!(k.expire(Duration::from_millis(2100)), None);
 }

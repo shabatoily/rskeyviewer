@@ -187,11 +187,17 @@ impl Presets {
         }
         let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
         fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        // 이전 기록을 저장한 뒤에만 새 활성 프리셋을 공개
-        if let Some(record) = record {
-            crate::storage::save(&path.with_file_name("sessions"), record)?;
+        let commit = || fs::rename(&tmp, path);
+        let result = match record {
+            Some(r) => {
+                crate::storage::save_before_switch(&path.with_file_name("sessions"), r, commit)
+            }
+            None => commit(),
+        };
+        if result.is_err() {
+            let _ = fs::remove_file(tmp);
         }
-        fs::rename(tmp, path)
+        result
     }
 }
 
@@ -238,10 +244,24 @@ mod tests {
         assert!(next.save_transition(&path, Some(&session.record)).is_err());
         assert_eq!(Presets::load(&path).unwrap().active, "Default");
         fs::remove_file(&blocked).unwrap();
+        let invalid = dir.join("blocked.json");
+        fs::create_dir(&invalid).unwrap();
+        assert!(
+            next.save_transition(&invalid, Some(&session.record))
+                .is_err()
+        );
+        assert!(crate::storage::list(&blocked).unwrap().is_empty());
+        assert_eq!(Presets::load(&path).unwrap().active, "Default");
+        fs::remove_dir(invalid).unwrap();
         next.save_transition(&path, Some(&session.record)).unwrap();
         assert_eq!(Presets::load(&path).unwrap().active, "Other");
         let files = crate::storage::list(&blocked).unwrap();
         assert_eq!(files.len(), 1);
+        session.record.preset = "Collision".into();
+        let collision = next
+            .save_transition(&path, Some(&session.record))
+            .unwrap_err();
+        assert_eq!(collision.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(crate::storage::read(&files[0]).unwrap().preset, "Default");
         fs::remove_file(&files[0]).unwrap();
         fs::remove_dir(blocked).unwrap();

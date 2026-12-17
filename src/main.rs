@@ -3,6 +3,8 @@ mod layout;
 #[cfg(target_os = "macos")]
 #[path = "platform/macos/mod.rs"]
 mod platform;
+mod stats;
+mod storage;
 
 #[cfg(target_os = "macos")]
 fn main() -> Result<(), &'static str> {

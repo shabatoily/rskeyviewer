@@ -1,0 +1,179 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+// 초별 누적값으로 저장해 긴 구간도 두 번의 이진 탐색으로 집계
+#[derive(Default, Serialize, Deserialize)]
+pub struct Series(Vec<(u64, u64)>);
+impl Series {
+    fn push(&mut self, sec: u64) {
+        let next = self.total() + 1;
+        match self.0.last_mut() {
+            Some((s, n)) if *s == sec => *n = next,
+            _ => self.0.push((sec, next)),
+        }
+    }
+    fn total(&self) -> u64 {
+        self.0.last().map_or(0, |p| p.1)
+    }
+    fn before(&self, end: u64) -> u64 {
+        let i = self.0.partition_point(|p| p.0 < end);
+        self.0[..i].last().map_or(0, |p| p.1)
+    }
+    fn range(&self, start: u64, end: u64) -> u64 {
+        self.before(end) - self.before(start)
+    }
+}
+#[derive(Serialize, Deserialize)]
+pub struct Record {
+    pub started_ms: u64,
+    pub preset: String,
+    pub elapsed: Duration,
+    keys: BTreeMap<u16, Series>,
+    all: Series,
+    peak: Option<(u64, u64)>,
+}
+impl Default for Record {
+    fn default() -> Self {
+        Self {
+            started_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64,
+            preset: "Default".into(),
+            elapsed: Duration::ZERO,
+            keys: BTreeMap::new(),
+            all: Series::default(),
+            peak: None,
+        }
+    }
+}
+impl Record {
+    pub fn total(&self) -> u64 {
+        self.all.total()
+    }
+    pub fn count(&self, code: u16) -> u64 {
+        self.keys.get(&code).map_or(0, Series::total)
+    }
+    pub fn register(&mut self, code: u16) {
+        self.keys.entry(code).or_default();
+    }
+    pub fn at(&self, sec: u64) -> u64 {
+        self.all.range(sec, sec + 1)
+    }
+    pub fn frequency(&self, start: u64, end: u64) -> Vec<(u16, u64)> {
+        let mut rows: Vec<_> = self
+            .keys
+            .iter()
+            .map(|(&k, s)| (k, s.range(start, end)))
+            .collect();
+        rows.sort_by_key(|r| std::cmp::Reverse(r.1));
+        rows
+    }
+    pub fn peak(&self, elapsed: Duration) -> Option<(u64, u64)> {
+        if elapsed.as_secs() == 0 {
+            return None;
+        }
+        let mut best = self.peak.unwrap_or((0, 0));
+        if let Some(&(s, _)) = self.all.0.last()
+            && s < elapsed.as_secs()
+        {
+            let n = self.at(s);
+            if n > best.1 {
+                best = (s, n)
+            }
+        }
+        Some(best)
+    }
+    fn press(&mut self, code: u16, elapsed: Duration) {
+        let sec = elapsed.as_secs();
+        if self.all.0.last().is_some_and(|p| p.0 != sec) {
+            self.peak = self.peak(elapsed)
+        }
+        self.keys.entry(code).or_default().push(sec);
+        self.all.push(sec)
+    }
+    pub fn valid(&self) -> bool {
+        let ordered = |s: &Series| {
+            s.0.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1)
+                && s.0.last().is_none_or(|p| p.0 <= self.elapsed.as_secs())
+        };
+        self.elapsed.as_secs() < u64::MAX / 2
+            && self.keys.iter().all(|(&k, s)| k < 128 && ordered(s))
+            && ordered(&self.all)
+            && self
+                .peak
+                .is_none_or(|p| p.0 < self.elapsed.as_secs() && p.1 <= self.total())
+            && self.keys.values().map(|s| s.total() as u128).sum::<u128>() == self.total() as u128
+    }
+}
+#[derive(Default)]
+pub struct Session {
+    pub record: Record,
+    since: Option<Duration>,
+    pub stopped: bool,
+}
+impl Session {
+    pub fn elapsed(&self, now: Duration) -> Duration {
+        self.record.elapsed + self.since.map_or(Duration::ZERO, |s| now.saturating_sub(s))
+    }
+    pub fn pause(&mut self, now: Duration) {
+        self.record.elapsed = self.elapsed(now);
+        self.since = None
+    }
+    pub fn resume(&mut self, now: Duration) {
+        if !self.stopped && self.since.is_none() {
+            if self.record.elapsed.is_zero() && self.record.total() == 0 {
+                self.record.started_ms = Record::default().started_ms
+            }
+            self.since = Some(now);
+        }
+    }
+    pub fn press(&mut self, code: u16, now: Duration) -> bool {
+        if self.since.is_none() {
+            return false;
+        }
+        self.record.press(code, self.elapsed(now));
+        true
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+    #[test]
+    fn example_and_boundaries() {
+        let mut s = Session::default();
+        s.resume(ms(0));
+        for (t, k) in [(200, 2), (200, 3), (900, 3), (1100, 2)] {
+            s.press(k, ms(t));
+        }
+        assert_eq!(s.record.peak(ms(999)), None);
+        assert_eq!(s.record.peak(ms(2200)), Some((0, 3)));
+        assert_eq!(s.record.frequency(0, 1), [(3, 2), (2, 1)]);
+        assert_eq!(s.record.frequency(0, 3), [(2, 2), (3, 2)]);
+        assert_eq!(s.record.at(2), 0);
+    }
+    #[test]
+    fn pause_gaps_and_first_tie() {
+        let mut s = Session::default();
+        s.resume(ms(500));
+        s.pause(ms(1500));
+        assert!(!s.press(2, ms(2000)));
+        s.resume(ms(4000));
+        s.press(2, ms(4000));
+        assert_eq!(s.record.peak(ms(1000)), Some((0, 0)));
+        s.press(3, ms(8000));
+        assert_eq!(s.record.at(1), 1);
+        assert_eq!(s.record.peak(ms(6000)), Some((1, 1)));
+        s.pause(ms(9000));
+        s.stopped = true;
+        s.resume(ms(10000));
+        assert!(!s.press(2, ms(11000)));
+        assert_eq!(s.elapsed(ms(12000)), ms(6000));
+    }
+}

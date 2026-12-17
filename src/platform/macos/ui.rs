@@ -2,7 +2,7 @@ use super::*;
 use crate::layout::{HEIGHT, WIDTH};
 use objc2::{runtime::AnyObject, sel};
 const BAR: i32 = 84;
-fn rect(x: i32, y: i32, w: i32, h: i32) -> NSRect {
+pub(super) fn rect(x: i32, y: i32, w: i32, h: i32) -> NSRect {
     NSRect::new(NSPoint::new(x as _, y as _), NSSize::new(w as _, h as _))
 }
 define_class!(
@@ -18,6 +18,10 @@ define_class!(
         fn draw(&self,_:NSRect){with_view(|v|v.draw())}
         #[unsafe(method(editLayout:))]
         fn edit_layout(&self,_:&AnyObject){with_view(Viewer::edit)}
+        #[unsafe(method(showHistory:))]
+        fn history(&self,_:&AnyObject){with_view(Viewer::show_history)}
+        #[unsafe(method(quitApp:))]
+        fn quit(&self,_:&AnyObject){NSApplication::sharedApplication(self.mtm()).terminate(None)}
         #[unsafe(method(action:))]
         fn action(&self,sender:&NSButton){with_view(|v|v.action(sender.tag()))}
         #[unsafe(method(mouseDownCanMoveWindow))]
@@ -160,11 +164,20 @@ pub(super) fn create(mtm: MainThreadMarker) -> Result<Controls, &'static str> {
     let status = NSStatusBar::systemStatusBar().statusItemWithLength(-1.);
     let b = status.button(mtm).ok_or("Menu bar unavailable")?;
     b.setTitle(ns_string!("RS Keys"));
-    // 메뉴 막대 버튼은 캔버스의 편집 진입 메서드만 호출
-    unsafe {
-        b.setTarget(Some(&canvas));
-        b.setAction(Some(sel!(editLayout:)))
+    let menu = NSMenu::new(mtm);
+    for (title, action) in [
+        (ns_string!("Edit layout"), sel!(editLayout:)),
+        (ns_string!("Statistics & history"), sel!(showHistory:)),
+        (ns_string!("Quit"), sel!(quitApp:)),
+    ] {
+        // 메뉴 항목의 대상은 창과 함께 유지되는 캔버스
+        unsafe {
+            let item =
+                menu.addItemWithTitle_action_keyEquivalent(title, Some(action), ns_string!(""));
+            item.setTarget(Some(&canvas));
+        }
     }
+    status.setMenu(Some(&menu));
     Ok((window, canvas, buttons, status))
 }
 impl Viewer {
@@ -176,9 +189,11 @@ impl Viewer {
                 ..Default::default()
             });
             s.kps = Kps::default();
+            s.session.pause(self.start.elapsed());
         }
         drop(s);
         self.configure();
+        self.history.refresh_live();
         self.window.center();
         NSApplication::sharedApplication(self.window.mtm()).activate();
         self.window.makeKeyAndOrderFront(None);
@@ -224,7 +239,7 @@ impl Viewer {
                     }
                 } else {
                     *editor = None;
-                    s.sync()
+                    s.sync(self.start.elapsed())
                 }
             }
             10 => {
@@ -237,6 +252,7 @@ impl Viewer {
         }
         drop(s);
         self.configure();
+        self.history.refresh_live();
     }
     pub(super) fn configure(&self) {
         let s = self.state.borrow();
@@ -298,7 +314,7 @@ impl Viewer {
         self.redraw()
     }
 }
-fn text(value: &str, area: NSRect, size: f64, color: &NSColor) {
+pub(super) fn text(value: &str, area: NSRect, size: f64, color: &NSColor) {
     let font = NSFont::boldSystemFontOfSize(size);
     let string = NSString::from_str(value);
     // AppKit의 글꼴과 색상 속성은 각각 NSFont, NSColor 객체를 요구
@@ -317,7 +333,7 @@ fn text(value: &str, area: NSRect, size: f64, color: &NSColor) {
         );
     }
 }
-fn fill(area: NSRect, color: &NSColor, r: f64) {
+pub(super) fn fill(area: NSRect, color: &NSColor, r: f64) {
     color.setFill();
     NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(area, r, r).fill();
 }
@@ -397,7 +413,7 @@ impl Viewer {
             text(label, rect(x, y, t.w, t.h - extra), size, &white);
             if s.layout.counts {
                 text(
-                    &key.count.to_string(),
+                    &s.session.record.count(t.code).to_string(),
                     rect(x, y + t.h - 20, t.w, 16),
                     12.,
                     &white,

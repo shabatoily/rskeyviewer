@@ -1,0 +1,613 @@
+use super::ui::{fill, rect, text};
+use super::*;
+use crate::stats::Record;
+use dispatch2::DispatchQueue;
+use objc2::sel;
+use std::{fs, io};
+
+const BARS: u64 = 60;
+const ROWS: usize = 9;
+const FILES: usize = 12;
+fn clock(t: u64) -> String {
+    format!("{:02}:{:02}", t / 60, t % 60)
+}
+fn date(ms: u64) -> String {
+    let f = NSDateFormatter::new();
+    f.setDateFormat(Some(ns_string!("yyyy-MM-dd HH:mm:ss")));
+    f.stringFromDate(&NSDate::dateWithTimeIntervalSince1970(ms as f64 / 1000.))
+        .to_string()
+}
+#[derive(Default)]
+struct Page {
+    files: Vec<PathBuf>,
+    dates: Vec<String>,
+    first: usize,
+    archive: Option<(PathBuf, Record)>,
+    offset: Option<u64>,
+    selected: Option<(u64, u64)>,
+    row: usize,
+    notice: String,
+    hover: Option<u64>,
+}
+impl Page {
+    fn reset(&mut self) {
+        self.hover = None;
+        self.selected = None;
+        self.notice.clear();
+        self.offset = None;
+        self.row = 0;
+    }
+    fn span(&self, elapsed: Duration) -> (u64, u64) {
+        let end = elapsed.as_secs() + 1;
+        (self.offset.unwrap_or_else(|| end.saturating_sub(BARS)), end)
+    }
+    fn select(&mut self, sec: u64, extend: bool) {
+        let anchor = if extend {
+            self.selected.map_or(sec, |s| s.0)
+        } else {
+            sec
+        };
+        self.selected = Some((anchor, sec));
+        self.row = 0;
+    }
+}
+#[derive(Default)]
+pub(super) struct History {
+    window: OnceCell<Retained<NSWindow>>,
+    page: RefCell<Page>,
+    busy: Cell<bool>,
+    ticking: Cell<bool>,
+}
+impl History {
+    fn refresh(&self) {
+        if let Some(w) = self.window.get()
+            && w.isVisible()
+        {
+            w.contentView().unwrap().setNeedsDisplay(true);
+        }
+    }
+    pub(super) fn refresh_live(&self) {
+        if self.window.get().is_some() && self.page.borrow().archive.is_none() {
+            self.refresh()
+        }
+    }
+    fn tick(&self, elapsed: Duration) {
+        if self.ticking.replace(true) {
+            return;
+        }
+        let block = RcBlock::new(|_: NonNull<NSTimer>| {
+            with_view(|v| {
+                v.history.ticking.set(false);
+                v.history.refresh_live();
+            })
+        });
+        // 통계 창에서 현재 세션을 표시하는 동안 다음 초 경계에만 갱신
+        unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+                1. - elapsed.subsec_nanos() as f64 / 1e9,
+                false,
+                &block,
+            );
+        }
+    }
+}
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    struct Chart;
+    impl Chart{
+        #[unsafe(method(isFlipped))]
+        fn flipped(&self)->bool{true}
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts(&self)->bool{true}
+        #[unsafe(method(drawRect:))]
+        fn draw(&self,_:NSRect){with_view(Viewer::draw_history)}
+        #[unsafe(method(command:))]
+        fn command(&self,b:&NSButton){with_view(|v|v.command(b.tag()))}
+        #[unsafe(method(mouseMoved:))]
+        fn moved(&self,e:&NSEvent){
+            let point=self.convertPoint_fromView(e.locationInWindow(),None);
+            with_view(|v|{
+                let mut p=v.history.page.borrow_mut();
+                let hover=if (222.0..822.0).contains(&point.x)&&(110.0..272.0).contains(&point.y){
+                    Some((point.x as u64-222)/10)
+                }else{None};
+                if p.hover!=hover{p.hover=hover;drop(p);v.history.refresh()}
+            })
+        }
+        #[unsafe(method(mouseDown:))]
+        fn down(&self,e:&NSEvent){self.pick(e,false)}
+        #[unsafe(method(mouseDragged:))]
+        fn drag(&self,e:&NSEvent){self.pick(e,true)}
+        #[unsafe(method(keyDown:))]
+        fn key(&self,e:&NSEvent){
+            if matches!(e.keyCode(),123|124){
+                with_view(|v|v.arrow(e.keyCode()==124,e.modifierFlags().bits()&(1<<17)!=0))
+            }
+        }
+        #[unsafe(method(scrollWheel:))]
+        fn wheel(&self,e:&NSEvent){
+            let p=self.convertPoint_fromView(e.locationInWindow(),None);
+            let delta=if e.scrollingDeltaX()!=0.{e.scrollingDeltaX()}else{e.scrollingDeltaY()};
+            if delta!=0.{
+                let tag=if p.x<210.{0}else if p.y<300.{2}else{4};
+                with_view(|v|v.command(tag+isize::from(delta<0.)))
+            }
+        }
+    }
+);
+impl Chart {
+    fn pick(&self, e: &NSEvent, drag: bool) {
+        let p = self.convertPoint_fromView(e.locationInWindow(), None);
+        with_view(|v| {
+            if p.x < 210. && p.y >= 84. && !drag {
+                let page = v.history.page.borrow();
+                let row = (p.y as usize - 84) / 32;
+                if row < FILES
+                    && let Some(path) = page.files.get(page.first + row).cloned()
+                {
+                    drop(page);
+                    v.load_record(path);
+                }
+            } else if (222.0..822.0).contains(&p.x) && (110.0..272.0).contains(&p.y) {
+                let mut page = v.history.page.borrow_mut();
+                let (first, end) = page.span(v.elapsed(&page));
+                let sec = first + (p.x as u64 - 222) / 10;
+                if sec < end {
+                    page.offset = Some(first);
+                    page.select(sec, drag);
+                }
+                drop(page);
+                v.history.refresh();
+            }
+        })
+    }
+}
+fn make_window(mtm: MainThreadMarker) -> Retained<NSWindow> {
+    let frame = rect(0, 0, 844, 634);
+    // 차트는 NSView의 초기화 계약을 따르며 창 수명은 Rust에서 관리
+    let (w, chart): (Retained<NSWindow>, Retained<Chart>) = unsafe {
+        let w = NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            frame,
+            NSWindowStyleMask::Titled | NSWindowStyleMask::Closable,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        w.setReleasedWhenClosed(false);
+        (w, objc2::msg_send![Chart::alloc(mtm),initWithFrame:frame])
+    };
+    w.setTitle(ns_string!("Statistics & history"));
+    w.setContentView(Some(&chart));
+    for (i, (title, x, y, width)) in [
+        ("↑", 14, 477, 82),
+        ("↓", 98, 477, 82),
+        ("‹ 60s", 220, 72, 80),
+        ("60s ›", 300, 72, 80),
+        ("↑", 736, 324, 44),
+        ("↓", 780, 324, 44),
+        ("Current session", 12, 14, 175),
+        ("All seconds", 388, 72, 115),
+        ("Peak", 507, 72, 70),
+        ("End session", 464, 14, 120),
+        ("Start new", 584, 14, 110),
+        ("Reset", 694, 14, 90),
+        ("Delete selected", 12, 524, 175),
+        ("Delete all", 12, 556, 175),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // command: 액션은 이 차트의 버튼에서만 수신
+        let b = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str(title),
+                Some(&chart),
+                Some(sel!(command:)),
+                mtm,
+            )
+        };
+        b.setFrame(rect(x, y, width, 30));
+        b.setTag(i as _);
+        chart.addSubview(&b);
+    }
+    w.setAcceptsMouseMovedEvents(true);
+    w.center();
+    w.makeFirstResponder(Some(&chart));
+    w
+}
+impl Viewer {
+    fn dir(&self) -> PathBuf {
+        self.path.with_file_name("sessions")
+    }
+    pub(super) fn show_history(&self) {
+        let mtm = self.window.mtm();
+        let w = self.history.window.get_or_init(|| make_window(mtm));
+        NSApplication::sharedApplication(mtm).activate();
+        w.makeKeyAndOrderFront(None);
+        if !self.history.busy.get() {
+            let mut page = self.history.page.borrow_mut();
+            page.archive = None;
+            page.reset();
+        }
+        self.history.refresh();
+        self.reload()
+    }
+    fn elapsed(&self, p: &Page) -> Duration {
+        p.archive.as_ref().map_or_else(
+            || self.state.borrow().session.elapsed(self.start.elapsed()),
+            |a| a.1.elapsed,
+        )
+    }
+    fn arrow(&self, right: bool, extend: bool) {
+        let mut p = self.history.page.borrow_mut();
+        let (first, end) = p.span(self.elapsed(&p));
+        let next = p.selected.map_or(first, |(_, s)| {
+            if right {
+                (s + 1).min(end - 1)
+            } else {
+                s.saturating_sub(1)
+            }
+        });
+        p.offset = Some(first.clamp(next.saturating_sub(BARS - 1), next));
+        p.select(next, extend);
+        drop(p);
+        self.history.refresh()
+    }
+    fn job<T: Send + 'static>(
+        &self,
+        task: impl FnOnce() -> io::Result<T> + Send + 'static,
+        done: impl FnOnce(&Viewer, io::Result<T>) + Send + 'static,
+    ) {
+        if self.history.busy.replace(true) {
+            return;
+        }
+        self.history.page.borrow_mut().notice = "Working…".into();
+        self.history.refresh();
+        std::thread::spawn(move || {
+            let result = task();
+            DispatchQueue::main().exec_async(move || {
+                with_view(|v| {
+                    v.history.busy.set(false);
+                    v.history.page.borrow_mut().notice = result
+                        .as_ref()
+                        .err()
+                        .map(|e| e.to_string())
+                        .unwrap_or_default();
+                    done(v, result);
+                    v.history.refresh()
+                })
+            })
+        });
+    }
+    fn reload(&self) {
+        let dir = self.dir();
+        self.job(
+            move || storage::list(&dir),
+            |v, files| {
+                if let Ok(files) = files {
+                    let mut p = v.history.page.borrow_mut();
+                    p.dates = files
+                        .iter()
+                        .map(|f| {
+                            date(
+                                f.file_stem()
+                                    .unwrap()
+                                    .to_string_lossy()
+                                    .split('-')
+                                    .next()
+                                    .unwrap()
+                                    .parse()
+                                    .unwrap_or(0),
+                            )
+                        })
+                        .collect();
+                    p.files = files;
+                    p.first = p.first.min(p.files.len().saturating_sub(FILES));
+                }
+            },
+        )
+    }
+    fn load_record(&self, path: PathBuf) {
+        self.job(
+            move || storage::read(&path).map(|r| (path, r)),
+            |v, result| {
+                if let Ok(data) = result {
+                    let mut p = v.history.page.borrow_mut();
+                    p.archive = Some(data);
+                    p.reset();
+                }
+            },
+        )
+    }
+    fn confirm(&self, message: &str) -> bool {
+        let alert = NSAlert::new(self.window.mtm());
+        alert.setMessageText(&NSString::from_str(message));
+        alert.addButtonWithTitle(ns_string!("Cancel"));
+        alert.addButtonWithTitle(ns_string!("Confirm"));
+        alert.runModal() == 1001
+    }
+    fn delete(&self, all: bool) {
+        let p = self.history.page.borrow();
+        let files = if all {
+            p.files.clone()
+        } else {
+            p.archive.iter().map(|a| a.0.clone()).collect()
+        };
+        drop(p);
+        if files.is_empty()
+            || !self.confirm(&format!(
+                "Permanently delete {} saved session(s)?",
+                files.len()
+            ))
+        {
+            return;
+        }
+        self.job(
+            move || files.iter().try_for_each(fs::remove_file),
+            |v, result| {
+                if result.is_ok() {
+                    let mut p = v.history.page.borrow_mut();
+                    p.archive = None;
+                    p.reset();
+                    drop(p);
+                    v.reload()
+                }
+            },
+        )
+    }
+    fn restart(&self) {
+        let mut s = self.state.borrow_mut();
+        s.session = Session::default();
+        s.kps = Kps::default();
+        s.resume(self.start.elapsed());
+        drop(s);
+        let mut p = self.history.page.borrow_mut();
+        p.archive = None;
+        p.reset();
+        drop(p);
+        self.redraw()
+    }
+    fn command(&self, tag: isize) {
+        if self.history.busy.get() {
+            return;
+        }
+        let mut p = self.history.page.borrow_mut();
+        p.notice.clear();
+        let elapsed = self.elapsed(&p);
+        let (first, end) = p.span(elapsed);
+        match tag {
+            0 => p.first = p.first.saturating_sub(FILES),
+            1 => p.first = (p.first + FILES).min(p.files.len().saturating_sub(FILES)),
+            2 => p.offset = Some(first.saturating_sub(BARS)),
+            3 => p.offset = Some((first + BARS).min(end.saturating_sub(BARS))),
+            4 => p.row = p.row.saturating_sub(ROWS),
+            5 => {
+                let s = self.state.borrow();
+                let r = p.archive.as_ref().map_or(&s.session.record, |a| &a.1);
+                if p.row + ROWS < r.frequency(0, end).len() {
+                    p.row += ROWS
+                }
+            }
+            6 => {
+                p.archive = None;
+                p.reset()
+            }
+            7 => p.reset(),
+            8 => {
+                let s = self.state.borrow();
+                let r = p.archive.as_ref().map_or(&s.session.record, |a| &a.1);
+                if let Some((sec, _)) = r.peak(elapsed) {
+                    p.select(sec, false);
+                    p.offset = Some(sec.saturating_sub(30))
+                }
+            }
+            9 | 11 if p.archive.is_some() => p.notice = "Select Current session first.".into(),
+            9 => {
+                drop(p);
+                self.finish(false);
+            }
+            10 => {
+                drop(p);
+                let stopped = self.state.borrow().session.stopped;
+                if stopped {
+                    self.restart()
+                } else {
+                    self.history.page.borrow_mut().notice =
+                        "End the current session before starting a new one.".into()
+                }
+            }
+            11 => {
+                drop(p);
+                if self.confirm("Discard current statistics and start over?") {
+                    self.restart()
+                }
+            }
+            12 | 13 => {
+                drop(p);
+                self.delete(tag == 13)
+            }
+            _ => (),
+        }
+        self.history.refresh()
+    }
+    pub(super) fn finish(&self, quit: bool) -> NSApplicationTerminateReply {
+        use NSApplicationTerminateReply as Reply;
+        if self.history.busy.get() {
+            return Reply::TerminateCancel;
+        }
+        let mut s = self.state.borrow_mut();
+        if s.session.stopped {
+            return Reply::TerminateNow;
+        }
+        s.session.pause(self.start.elapsed());
+        s.session.stopped = true;
+        s.kps = Kps::default();
+        self.redraw();
+        if s.session.record.total() == 0 {
+            return Reply::TerminateNow;
+        }
+        let dir = self.dir();
+        let record = std::mem::take(&mut s.session.record);
+        drop(s);
+        // 저장 실패 시 같은 세션으로 복귀하기 위해 원본을 작업 결과와 함께 반환
+        self.job(
+            move || {
+                let saved = storage::save(&dir, &record);
+                Ok((record, saved))
+            },
+            move |v, result| {
+                let (record, saved) = result.unwrap();
+                let ok = saved.is_ok();
+                match saved {
+                    Ok(path) if !quit => {
+                        let mut p = v.history.page.borrow_mut();
+                        p.archive = Some((path, record));
+                        p.reset();
+                        p.first = 0;
+                        drop(p);
+                        v.reload();
+                    }
+                    Ok(_) => (),
+                    Err(err) => {
+                        let mut s = v.state.borrow_mut();
+                        s.session.record = record;
+                        s.session.stopped = false;
+                        s.resume(v.start.elapsed());
+                        drop(s);
+                        v.redraw();
+                        let alert = NSAlert::new(v.window.mtm());
+                        alert.setMessageText(ns_string!("Save failed. Session retained."));
+                        alert.setInformativeText(&NSString::from_str(&err.to_string()));
+                        alert.runModal();
+                    }
+                }
+                if quit {
+                    NSApplication::sharedApplication(v.window.mtm())
+                        .replyToApplicationShouldTerminate(ok)
+                }
+            },
+        );
+        Reply::TerminateLater
+    }
+    fn draw_history(&self) {
+        let p = self.history.page.borrow();
+        let elapsed = self.elapsed(&p);
+        let s = self.state.borrow();
+        let live = p.archive.is_none();
+        let r = p.archive.as_ref().map_or(&s.session.record, |a| &a.1);
+        let status = if !live {
+            "Saved"
+        } else if s.session.stopped {
+            "Stopped"
+        } else if s.editor.is_some() {
+            "Paused"
+        } else {
+            self.history.tick(elapsed);
+            "Live"
+        };
+        let fg = NSColor::labelColor();
+        let blue = NSColor::systemBlueColor();
+        let soft = NSColor::controlBackgroundColor();
+        let label = |value: &str, x, y, w| text(value, rect(x, y, w, 24), 13., &fg);
+        label(&format!("Saved sessions ({})", p.files.len()), 8, 52, 188);
+        if p.files.is_empty() {
+            label("No saved sessions", 8, 90, 188)
+        }
+        for (i, d) in p.dates.iter().skip(p.first).take(FILES).enumerate() {
+            let a = rect(10, 84 + i as i32 * 32, 182, 30);
+            if p.archive
+                .as_ref()
+                .is_some_and(|(file, _)| file == &p.files[p.first + i])
+            {
+                fill(a, &blue, 6.);
+                text(d, a, 13., &NSColor::whiteColor())
+            } else {
+                text(d, a, 13., &fg)
+            }
+        }
+        label(
+            &format!(
+                "{}  ·  {}  ·  {}",
+                r.preset,
+                status,
+                clock(elapsed.as_secs())
+            ),
+            215,
+            16,
+            240,
+        );
+        let peak = r
+            .peak(elapsed)
+            .map_or("—".into(), |(sec, n)| format!("{n}/s at {}", clock(sec)));
+        label(
+            &format!("{} presses     Peak {peak}", r.total()),
+            220,
+            44,
+            600,
+        );
+        let (first, end) = p.span(elapsed);
+        let (start, stop) = p
+            .selected
+            .map_or((0, end), |(a, b)| (a.min(b), a.max(b) + 1));
+        let last = end.min(first + BARS);
+        let max = (first..last).map(|t| r.at(t)).max().unwrap_or(0).max(1);
+        let detail = match p.hover.map(|index| first + index) {
+            Some(sec) if sec < last => format!("{}   ·   {} presses", clock(sec), r.at(sec)),
+            _ => format!("Scale  0 – {max}  / sec"),
+        };
+        label(&detail, 610, 74, 206);
+        fill(rect(220, 110, 604, 162), &soft, 6.);
+        for sec in first..last {
+            let x = 222 + 10 * (sec - first) as i32;
+            let h = (150. * r.at(sec) as f64 / max as f64) as i32;
+            let chosen = p.selected.is_some() && (start..stop).contains(&sec);
+            if chosen {
+                fill(rect(x, 110, 10, 162), &NSColor::selectedControlColor(), 1.)
+            }
+            if h > 0 {
+                fill(rect(x + 1, 269 - h, 8, h), &blue, 2.)
+            }
+            if sec == elapsed.as_secs() {
+                fill(rect(x, 268, 10, 3), &NSColor::systemOrangeColor(), 1.)
+            }
+            if (sec - first).is_multiple_of(10) {
+                label(&clock(sec), x - 10, 276, 64)
+            }
+        }
+        let rows = r.frequency(start, stop);
+        let total = rows.iter().map(|x| x.1).sum::<u64>();
+        let range = if p.selected.is_some() {
+            format!("{} – {}", clock(start), clock(stop))
+        } else {
+            "All seconds".into()
+        };
+        label(
+            &format!("{range}   ·   {total} presses   ·   {} keys", rows.len()),
+            222,
+            326,
+            480,
+        );
+        for (i, &(code, n)) in rows.iter().skip(p.row).take(ROWS).enumerate() {
+            let y = 354 + i as i32 * 27;
+            let ratio = n as f64 / total.max(1) as f64;
+            label(labels::name(code), 220, y, 80);
+            fill(rect(310, y + 6, 334, 12), &soft, 5.);
+            if n > 0 {
+                fill(
+                    rect(310, y + 6, (334. * ratio).ceil() as i32, 12),
+                    &blue,
+                    5.,
+                )
+            }
+            label(&n.to_string(), 646, y, 96);
+            label(&format!("{:.1}%", ratio * 100.), 738, y, 84);
+        }
+        let hint = if p.notice.is_empty() {
+            "Drag bars to select  •  Shift + arrows to extend  •  Orange marks a partial second"
+        } else {
+            &p.notice
+        };
+        label(hint, 10, 600, 824)
+    }
+}

@@ -1,3 +1,5 @@
+mod history;
+use crate::{stats::Session, storage};
 mod labels;
 mod ui;
 use crate::{
@@ -24,7 +26,20 @@ define_class!(
     #[thread_kind = MainThreadOnly]
     struct Delegate;
     unsafe impl NSObjectProtocol for Delegate {}
+    unsafe impl NSWindowDelegate for Delegate {
+        #[unsafe(method(windowShouldClose:))]
+        fn should_close(&self, _: &NSWindow) -> bool {
+            NSApplication::sharedApplication(self.mtm()).terminate(None);
+            false
+        }
+    }
     unsafe impl NSApplicationDelegate for Delegate {
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn terminate(&self, _: &NSApplication) -> NSApplicationTerminateReply {
+            let mut reply = NSApplicationTerminateReply::TerminateNow;
+            with_view(|v| reply = v.finish(true));
+            reply
+        }
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
         fn close(&self, _: &NSApplication) -> bool {
             true
@@ -45,9 +60,19 @@ struct State {
     editor: Option<Editor>,
     keys: [Key; 128],
     kps: Kps,
+    session: Session,
 }
 impl State {
-    fn sync(&mut self) {
+    fn resume(&mut self, now: Duration) {
+        if self.editor.is_none() && !self.layout.tiles.is_empty() && !self.session.stopped {
+            for t in &self.layout.tiles {
+                self.session.record.register(t.code)
+            }
+            self.session.resume(now);
+        }
+    }
+    fn sync(&mut self, now: Duration) {
+        self.resume(now);
         self.kps = Kps::default();
         for t in &self.layout.tiles {
             self.keys[t.code as usize].sync(held(t.code));
@@ -60,7 +85,7 @@ impl State {
         if !self.keys[code as usize].update(down, false, now) {
             return false;
         }
-        if down {
+        if down && self.session.press(code, now) {
             self.kps.push(now)
         }
         true
@@ -75,6 +100,7 @@ struct Viewer {
     buttons: Vec<Retained<NSButton>>,
     timer: Cell<Option<Duration>>,
     path: PathBuf,
+    history: history::History,
 }
 thread_local! {static VIEWER:OnceCell<Viewer>=const{OnceCell::new()};}
 fn with_view(f: impl FnOnce(&Viewer)) {
@@ -126,7 +152,7 @@ unsafe extern "C-unwind" fn on_event(
             CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
         ) {
             CGEvent::tap_enable(&v.tap, true);
-            v.state.borrow_mut().sync();
+            v.state.borrow_mut().sync(v.start.elapsed());
             v.redraw();
             return;
         }
@@ -147,7 +173,10 @@ unsafe extern "C-unwind" fn on_event(
             kind == CGEventType::KeyDown
         };
         if v.state.borrow_mut().input(code, down, v.start.elapsed()) {
-            v.invalidate_key(code, down)
+            v.invalidate_key(code, down);
+            if down {
+                v.history.refresh_live()
+            }
         }
     });
     event.as_ptr()
@@ -186,12 +215,14 @@ pub fn run() -> Result<(), &'static str> {
     let source = CFMachPort::new_run_loop_source(None, Some(&tap), 0)
         .ok_or("Unable to create input source")?;
     let (window, canvas, buttons, status) = ui::create(mtm)?;
+    window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     let empty = layout.tiles.is_empty();
     let state = State {
         layout,
         editor: None,
         keys: std::array::from_fn(|_| Key::default()),
         kps: Kps::default(),
+        session: Session::default(),
     };
     VIEWER.with(|slot| {
         let v = slot.get_or_init(|| Viewer {
@@ -203,11 +234,12 @@ pub fn run() -> Result<(), &'static str> {
             buttons,
             timer: Cell::new(None),
             path,
+            history: history::History::default(),
         });
         if empty {
             v.edit()
         } else {
-            v.state.borrow_mut().sync();
+            v.state.borrow_mut().sync(v.start.elapsed());
             v.configure()
         }
         v.window.center();
@@ -232,17 +264,19 @@ mod tests {
             editor: None,
             keys: std::array::from_fn(|_| Key::default()),
             kps: Kps::default(),
+            session: Session::default(),
         };
         s.layout.add(2).unwrap();
         s.layout.kps = false;
         let now = Duration::ZERO;
+        s.resume(now);
         assert!(!s.input(3, true, now));
         assert!(s.input(2, true, now));
         assert!(!s.input(2, true, now));
         assert!(s.input(2, false, now));
         s.editor = Some(Editor::default());
         assert!(!s.input(2, true, now));
-        assert_eq!(s.keys[2].count, 1);
+        assert_eq!(s.session.record.count(2), 1);
         assert_eq!(s.kps.count(), 1);
     }
     #[test]
@@ -250,5 +284,54 @@ mod tests {
         for (left, right) in [(56, 60), (54, 55), (58, 61), (59, 62), (18, 83), (36, 76)] {
             assert_ne!(labels::name(left), labels::name(right));
         }
+    }
+
+    #[test]
+    #[ignore = "release latency measurement"]
+    fn input_during_history_read() {
+        use std::hint::black_box;
+        let dir = std::env::temp_dir().join(format!("rskey-perf-{}", std::process::id()));
+        let mut archive = Session::default();
+        archive.resume(Duration::ZERO);
+        for sec in 0..3600 {
+            for code in [2, 3, 38, 40] {
+                archive.press(code, Duration::from_secs(sec));
+            }
+        }
+        archive.pause(Duration::from_secs(3600));
+        let path = storage::save(&dir, &archive.record).unwrap();
+        let mut s = State {
+            layout: Layout::default(),
+            editor: None,
+            keys: std::array::from_fn(|_| Key::default()),
+            kps: Kps::default(),
+            session: Session::default(),
+        };
+        s.layout.add(2).unwrap();
+        s.resume(Duration::ZERO);
+        std::thread::scope(|scope| {
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let b = barrier.clone();
+            let file = &path;
+            scope.spawn(move || {
+                b.wait();
+                for _ in 0..30 {
+                    let r = storage::read(file).unwrap();
+                    assert_eq!(r.frequency(0, 3600)[0].1, 3600);
+                }
+            });
+            let mut samples = Vec::with_capacity(100_000);
+            barrier.wait();
+            for n in 0..100_000 {
+                let start = Instant::now();
+                assert!(black_box(s.input(2, n % 2 == 0, Duration::from_millis(n))));
+                samples.push(start.elapsed());
+            }
+            samples.sort_unstable();
+            println!("State::input p99 {:?}", samples[99_000]);
+            assert_eq!(s.session.record.total(), 50_000);
+        });
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

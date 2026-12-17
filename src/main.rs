@@ -1,0 +1,14 @@
+mod keys;
+#[cfg(target_os = "macos")]
+#[path = "platform/macos.rs"]
+mod platform;
+
+#[cfg(target_os = "macos")]
+fn main() -> Result<(), &'static str> {
+    objc2::rc::autoreleasepool(|_| platform::run())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    eprintln!("Only macOS is supported at this stage.");
+}

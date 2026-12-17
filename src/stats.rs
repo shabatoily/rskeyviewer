@@ -97,16 +97,46 @@ impl Record {
     }
     pub fn valid(&self) -> bool {
         let ordered = |s: &Series| {
-            s.0.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1)
+            s.0.first().is_none_or(|p| p.1 > 0)
+                && s.0.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1)
                 && s.0.last().is_none_or(|p| p.0 <= self.elapsed.as_secs())
         };
-        self.elapsed.as_secs() < u64::MAX / 2
-            && self.keys.iter().all(|(&k, s)| k < 128 && ordered(s))
-            && ordered(&self.all)
-            && self
-                .peak
-                .is_none_or(|p| p.0 < self.elapsed.as_secs() && p.1 <= self.total())
-            && self.keys.values().map(|s| s.total() as u128).sum::<u128>() == self.total() as u128
+        if self.elapsed.as_secs() >= u64::MAX / 2 || !ordered(&self.all) {
+            return false;
+        }
+        // 빈 초가 긴 세션도 실제 입력이 있던 초만 검증
+        let mut remaining = Vec::with_capacity(self.all.0.len());
+        let mut previous = 0;
+        let mut peak = None;
+        for (i, &(second, total)) in self.all.0.iter().enumerate() {
+            let count = total - previous;
+            remaining.push(count);
+            previous = total;
+            // 마지막 입력 구간은 조회 시 완료 여부를 판단하므로 캐시에서 제외
+            if i + 1 < self.all.0.len() && peak.is_none_or(|(_, n)| count > n) {
+                peak = Some((second, count));
+            }
+        }
+        if self.peak != peak {
+            return false;
+        }
+        for (&code, series) in &self.keys {
+            if code >= 128 || !ordered(series) {
+                return false;
+            }
+            let mut previous = 0;
+            for &(second, total) in &series.0 {
+                let Ok(i) = self.all.0.binary_search_by_key(&second, |p| p.0) else {
+                    return false;
+                };
+                let Some(left) = remaining[i].checked_sub(total - previous) else {
+                    return false;
+                };
+                remaining[i] = left;
+                previous = total;
+            }
+        }
+        remaining.into_iter().all(|n| n == 0)
     }
 }
 #[derive(Default)]

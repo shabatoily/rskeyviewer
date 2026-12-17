@@ -10,7 +10,7 @@ serde_json = "1"
 [target.'cfg(target_os = "macos")'.dependencies]
 dispatch2 = "0.3"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std","NSApplication","NSWindow","NSResponder","NSView","NSControl","NSFont","NSColor","NSGraphics","NSText","NSRunningApplication","NSMenu","NSMenuItem","NSAlert","NSTextField","NSPopUpButton","NSPanel","NSColorPanel","NSColorWell","NSColorSpace","NSButton","NSButtonCell","NSCell","NSStatusItem","NSStatusBar","NSStatusBarButton","NSEvent","NSBezierPath","NSStringDrawing","NSAttributedString","objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std","NSApplication","NSWorkspace","NSWindow","NSResponder","NSView","NSControl","NSFont","NSColor","NSGraphics","NSText","NSRunningApplication","NSMenu","NSMenuItem","NSAlert","NSTextField","NSPopUpButton","NSPanel","NSColorPanel","NSColorWell","NSColorSpace","NSButton","NSButtonCell","NSCell","NSStatusItem","NSStatusBar","NSStatusBarButton","NSEvent","NSBezierPath","NSStringDrawing","NSAttributedString","objc2-core-foundation"] }
 objc2-core-foundation = "0.3"
 objc2-core-graphics = {version="0.3", default-features=false, features=["std","CGEvent","CGEventTypes","CGEventSource","CGRemoteOperation","libc"]}
 objc2-foundation = {version="0.3", features=["block2"]}

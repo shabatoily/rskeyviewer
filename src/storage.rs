@@ -6,14 +6,38 @@ use std::{
 };
 
 pub fn save(dir: &Path, r: &Record) -> io::Result<PathBuf> {
+    let (tmp, path) = stage(dir, r)?;
+    fs::rename(tmp, &path)?;
+    Ok(path)
+}
+
+fn stage(dir: &Path, r: &Record) -> io::Result<(PathBuf, PathBuf)> {
     fs::create_dir_all(dir)?;
     let path = dir.join(format!("{}-{}.json", r.started_ms, std::process::id()));
     let tmp = path.with_extension("tmp");
     let mut file = fs::File::create(&tmp)?;
     file.write_all(&serde_json::to_vec(r)?)?;
     file.sync_all()?;
-    fs::rename(tmp, &path)?;
-    Ok(path)
+    Ok((tmp, path))
+}
+
+pub fn save_before_switch(
+    dir: &Path,
+    r: &Record,
+    commit: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let (tmp, path) = stage(dir, r)?;
+    // 같은 이름의 기존 기록을 덮어쓰거나 실패 시 삭제하지 않도록 새 파일만 게시
+    let published = fs::hard_link(&tmp, &path);
+    let _ = fs::remove_file(tmp);
+    published?;
+    if let Err(error) = commit() {
+        fs::remove_file(path).map_err(|rollback| {
+            io::Error::other(format!("{error}; session rollback failed: {rollback}"))
+        })?;
+        return Err(error);
+    }
+    Ok(())
 }
 pub fn list(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut paths = vec![];

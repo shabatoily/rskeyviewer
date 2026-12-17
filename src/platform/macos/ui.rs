@@ -22,6 +22,21 @@ define_class!(
         fn switch_preset(&self,_:&AnyObject){with_view(|v|v.preset(11))}
         #[unsafe(method(showHistory:))]
         fn history(&self,_:&AnyObject){with_view(Viewer::show_history)}
+        #[unsafe(method(retryMonitoring:))]
+        fn retry(&self,_:&AnyObject){
+            with_view(|v|{
+                if !v.monitoring_ready() || !v.state.borrow().monitoring {
+                    v.pause_monitoring(false);
+                    v.recover_monitoring();
+                    if !v.state.borrow().monitoring{
+                        let alert=NSAlert::new(self.mtm());
+                        alert.setMessageText(ns_string!("Input monitoring paused"));
+                        alert.setInformativeText(ns_string!("Enable Input Monitoring in System Settings > Privacy & Security, then retry. If monitoring stays paused, restart rskeyviewer."));
+                        alert.runModal();
+                    }
+                }
+            })
+        }
         #[unsafe(method(quitApp:))]
         fn quit(&self,_:&AnyObject){NSApplication::sharedApplication(self.mtm()).terminate(None)}
         #[unsafe(method(action:))]
@@ -197,6 +212,7 @@ pub(super) fn create(mtm: MainThreadMarker) -> Result<Controls, &'static str> {
         (ns_string!("Edit layout"), sel!(editLayout:)),
         (ns_string!("Switch preset…"), sel!(switchPreset:)),
         (ns_string!("Statistics & history"), sel!(showHistory:)),
+        (ns_string!("Retry input monitoring"), sel!(retryMonitoring:)),
         (ns_string!("Quit"), sel!(quitApp:)),
     ] {
         // 메뉴 항목의 대상은 창과 함께 유지되는 캔버스
@@ -425,6 +441,12 @@ impl Viewer {
         let mut s = self.state.borrow_mut();
         let now = self.start.elapsed();
         let edit = s.editor.is_some();
+        if !edit && !s.monitoring {
+            let a = self.canvas.bounds();
+            fill(a, &NSColor::darkGrayColor(), 6.);
+            text("Paused · RS Paused → Retry", a, 14., &NSColor::whiteColor());
+            return;
+        }
         let y0 = if edit { BAR } else { 12 };
         if let Some(e) = &s.editor {
             let hint = if !e.message.is_empty() {
@@ -457,6 +479,8 @@ impl Viewer {
             fill(a, &NSColor::darkGrayColor(), 6.);
             text(&format!("{} KPS", s.kps.count()), a, 13., &white);
         }
+        let s = &mut *s;
+        let mut preview_drawn = false;
         for (i, t) in s.layout.tiles.iter().enumerate() {
             let key = &s.keys[t.code as usize];
             let selected = s.editor.as_ref().is_some_and(|e| e.selected == Some(i));
@@ -510,6 +534,14 @@ impl Viewer {
                 fill(rect(x, y, t.w, 3), &NSColor::systemOrangeColor(), 1.);
                 fill(rect(x + t.w - 10, y + t.h - 10, 8, 8), &white, 2.)
             }
+            if edit {
+                preview_drawn = true
+            } else {
+                s.keys[t.code as usize].drawn(now)
+            }
+        }
+        if preview_drawn && let Some(e) = &mut s.editor {
+            e.preview.drawn(now)
         }
     }
 }

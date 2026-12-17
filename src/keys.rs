@@ -3,12 +3,14 @@ use std::time::Duration;
 #[derive(Default)]
 pub struct Key {
     held: bool,
+    pending_draw: bool,
     visible_until: Duration,
 }
 
 impl Key {
     pub fn sync(&mut self, held: bool) {
         self.held = held;
+        self.pending_draw = false;
         self.visible_until = Duration::ZERO;
     }
 
@@ -18,7 +20,7 @@ impl Key {
         }
         self.held = down;
         if down {
-            // 한 프레임 안에 끝나는 탭도 보이도록 표시만 연장
+            self.pending_draw = true;
             self.visible_until = now + Duration::from_millis(32);
         } else {
             self.visible_until = self.visible_until.max(now);
@@ -26,10 +28,19 @@ impl Key {
         true
     }
 
+    pub fn drawn(&mut self, now: Duration) {
+        if self.pending_draw && !self.held {
+            self.visible_until = self.visible_until.max(now);
+        }
+        self.pending_draw = false;
+    }
+
     pub fn intensity(&self, now: Duration, fade: u16) -> (f64, Option<Duration>) {
         match self.remaining(now) {
             None => (1., None),
             Some(delay) if !delay.is_zero() => (1., Some(delay)),
+            // 그리기가 지연돼도 첫 강조 프레임은 생략하지 않음
+            _ if self.pending_draw => (1., Some(Duration::from_millis(16))),
             _ if fade > 0 && !self.visible_until.is_zero() => {
                 let duration = Duration::from_millis(fade.into());
                 let left = duration.saturating_sub(now.saturating_sub(self.visible_until));
@@ -133,11 +144,29 @@ fn fade_stops_and_repress_overrides_it() {
     let mut k = Key::default();
     let ms = Duration::from_millis;
     k.update(true, false, ms(0));
+    k.drawn(ms(16));
     k.update(false, false, ms(80));
     assert_eq!(k.intensity(ms(80), 0), (0., None));
     assert_eq!(k.intensity(ms(130), 100).0, 0.5);
     k.update(true, false, ms(131));
     assert_eq!(k.intensity(ms(150), 100), (1., None));
+    k.drawn(ms(150));
     k.update(false, false, ms(200));
     assert_eq!(k.intensity(ms(300), 100), (0., None));
+}
+
+#[test]
+fn late_draw_shows_short_tap_once() {
+    let ms = Duration::from_millis;
+    let mut k = Key::default();
+    k.update(true, false, ms(0));
+    k.update(false, false, ms(4));
+    assert_eq!(k.intensity(ms(40), 0), (1., Some(ms(16))));
+    assert_eq!(k.intensity(ms(60), 0).0, 1.);
+    k.drawn(ms(60));
+    assert_eq!(k.intensity(ms(76), 0), (0., None));
+    assert_eq!(k.intensity(ms(110), 100).0, 0.5);
+    k.update(true, false, ms(120));
+    k.sync(false);
+    assert_eq!(k.intensity(ms(121), 100), (0., None));
 }

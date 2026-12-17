@@ -500,7 +500,7 @@ impl Viewer {
             "Saved"
         } else if s.session.stopped {
             "Stopped"
-        } else if s.editor.is_some() {
+        } else if !s.monitoring || s.editor.is_some() {
             "Paused"
         } else {
             self.history.tick(elapsed);

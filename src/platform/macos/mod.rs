@@ -28,6 +28,12 @@ define_class!(
     #[thread_kind = MainThreadOnly]
     struct Delegate;
     unsafe impl NSObjectProtocol for Delegate {}
+    impl Delegate {
+        #[unsafe(method(willSleep:))]
+        fn sleep(&self,_:&NSNotification){with_view(|v|v.pause_monitoring(true))}
+        #[unsafe(method(didWake:))]
+        fn wake(&self,_:&NSNotification){with_view(Viewer::recover_monitoring)}
+    }
     unsafe impl NSWindowDelegate for Delegate {
         #[unsafe(method(windowShouldClose:))]
         fn should_close(&self, _: &NSWindow) -> bool {
@@ -36,6 +42,15 @@ define_class!(
         }
     }
     unsafe impl NSApplicationDelegate for Delegate {
+        #[unsafe(method(applicationDidBecomeActive:))]
+        fn active(&self,_:&NSNotification){
+            with_view(|v|{
+                if !v.state.borrow().sleeping && (!v.state.borrow().monitoring || !v.monitoring_ready()){
+                    v.pause_monitoring(false);
+                    v.recover_monitoring();
+                }
+            })
+        }
         #[unsafe(method(applicationShouldTerminate:))]
         fn terminate(&self, _: &NSApplication) -> NSApplicationTerminateReply {
             let mut reply = NSApplicationTerminateReply::TerminateNow;
@@ -65,6 +80,8 @@ struct Editor {
     message: String,
 }
 struct State {
+    monitoring: bool,
+    sleeping: bool,
     presets: Presets,
     layout: Layout,
     editor: Option<Editor>,
@@ -73,16 +90,53 @@ struct State {
     session: Session,
 }
 impl State {
+    fn new(presets: Presets) -> Self {
+        Self {
+            monitoring: true,
+            sleeping: false,
+            layout: presets.current().clone(),
+            presets,
+            editor: None,
+            keys: std::array::from_fn(|_| Key::default()),
+            kps: Kps::default(),
+            session: Session::default(),
+        }
+    }
+
     fn resume(&mut self, now: Duration) {
         self.session.record.preset.clone_from(&self.presets.active);
-        if self.editor.is_none() && !self.layout.tiles.is_empty() && !self.session.stopped {
+        if self.monitoring
+            && self.editor.is_none()
+            && !self.layout.tiles.is_empty()
+            && !self.session.stopped
+        {
             for t in &self.layout.tiles {
                 self.session.record.register(t.code)
             }
             self.session.resume(now);
         }
     }
+    fn interrupt(&mut self, now: Duration) {
+        self.monitoring = false;
+        self.session.pause(now);
+        self.kps = Kps::default();
+        for key in &mut self.keys {
+            key.sync(false)
+        }
+    }
+    fn recover(&mut self, now: Duration, ready: bool, held: impl Fn(u16) -> bool) {
+        if ready {
+            self.monitoring = true;
+            self.sync_with(now, held)
+        }
+    }
     fn sync(&mut self, now: Duration) {
+        self.sync_with(now, held)
+    }
+    fn sync_with(&mut self, now: Duration, held: impl Fn(u16) -> bool) {
+        if !self.monitoring {
+            return;
+        }
         self.resume(now);
         self.kps = Kps::default();
         for t in &self.layout.tiles {
@@ -90,7 +144,10 @@ impl State {
         }
     }
     fn input(&mut self, code: u16, down: bool, now: Duration) -> bool {
-        if self.editor.is_some() || !self.layout.tiles.iter().any(|t| t.code == code) {
+        if !self.monitoring
+            || self.editor.is_some()
+            || !self.layout.tiles.iter().any(|t| t.code == code)
+        {
             return false;
         }
         if !self.keys[code as usize].update(down, false, now) {
@@ -104,6 +161,7 @@ impl State {
 }
 struct Viewer {
     tap: CFRetained<CFMachPort>,
+    status: Retained<NSStatusItem>,
     start: Instant,
     state: RefCell<State>,
     window: Retained<NSWindow>,
@@ -125,6 +183,36 @@ fn held(code: u16) -> bool {
     CGEventSource::key_state(CGEventSourceStateID::CombinedSessionState, code)
 }
 impl Viewer {
+    fn monitoring_ready(&self) -> bool {
+        self.tap.is_valid() && CGEvent::tap_is_enabled(&self.tap) && CGPreflightListenEventAccess()
+    }
+    fn pause_monitoring(&self, sleep: bool) {
+        let mut s = self.state.borrow_mut();
+        s.sleeping |= sleep;
+        s.interrupt(self.start.elapsed());
+        drop(s);
+        self.redraw();
+        self.history.refresh_live();
+    }
+    fn recover_monitoring(&self) {
+        if self.tap.is_valid() && CGPreflightListenEventAccess() {
+            CGEvent::tap_enable(&self.tap, true);
+        }
+        let ready = self.monitoring_ready();
+        let mut s = self.state.borrow_mut();
+        s.sleeping = false;
+        s.recover(self.start.elapsed(), ready, held);
+        drop(s);
+        if let Some(button) = self.status.button(self.window.mtm()) {
+            button.setTitle(if ready {
+                ns_string!("RS Keys")
+            } else {
+                ns_string!("RS Paused")
+            });
+        }
+        self.redraw();
+        self.history.refresh_live();
+    }
     fn redraw(&self) {
         self.canvas.setNeedsDisplay(true)
     }
@@ -162,9 +250,15 @@ unsafe extern "C-unwind" fn on_event(
             kind,
             CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
         ) {
-            CGEvent::tap_enable(&v.tap, true);
-            v.state.borrow_mut().sync(v.start.elapsed());
-            v.redraw();
+            v.pause_monitoring(false);
+            // 비활성화 콜백이 반환된 후 탭 상태와 권한을 다시 확인
+            dispatch2::DispatchQueue::main().exec_async(|| {
+                with_view(|v| {
+                    if !v.state.borrow().sleeping {
+                        v.recover_monitoring()
+                    }
+                })
+            });
             return;
         }
         if v.state.borrow().editor.is_some() {
@@ -199,7 +293,6 @@ pub fn run() -> Result<(), &'static str> {
         .join("Library/Application Support/rskeyviewer/settings.json");
     let presets = Presets::load(&path)
         .map_err(|_| "Unable to read settings.json. Original settings preserved.")?;
-    let layout = presets.current().clone();
     if !CGPreflightListenEventAccess() && !CGRequestListenEventAccess() {
         return Err(
             "Allow Input Monitoring in System Settings > Privacy & Security, then restart rskeyviewer.",
@@ -228,18 +321,12 @@ pub fn run() -> Result<(), &'static str> {
         .ok_or("Unable to create input source")?;
     let (window, canvas, buttons, status) = ui::create(mtm)?;
     window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    let empty = layout.tiles.is_empty();
-    let state = State {
-        presets,
-        layout,
-        editor: None,
-        keys: std::array::from_fn(|_| Key::default()),
-        kps: Kps::default(),
-        session: Session::default(),
-    };
+    let empty = presets.current().tiles.is_empty();
+    let state = State::new(presets);
     VIEWER.with(|slot| {
         let v = slot.get_or_init(|| Viewer {
             tap,
+            status,
             start: Instant::now(),
             state: RefCell::new(state),
             window,
@@ -262,8 +349,24 @@ pub fn run() -> Result<(), &'static str> {
     CFRunLoop::main()
         .unwrap()
         .add_source(Some(&source), unsafe { kCFRunLoopCommonModes });
+    let notifications = NSWorkspace::sharedWorkspace().notificationCenter();
+    // 대리 객체는 메인 런 루프가 끝날 때까지 유효하며 두 메서드는 알림 하나를 수신
+    unsafe {
+        notifications.addObserver_selector_name_object(
+            &delegate,
+            objc2::sel!(willSleep:),
+            Some(NSWorkspaceWillSleepNotification),
+            None,
+        );
+        notifications.addObserver_selector_name_object(
+            &delegate,
+            objc2::sel!(didWake:),
+            Some(NSWorkspaceDidWakeNotification),
+            None,
+        );
+    }
     app.run();
-    drop(status);
+
     Ok(())
 }
 
@@ -272,14 +375,7 @@ mod tests {
     use super::*;
     #[test]
     fn only_new_registered_presses_count_outside_editor() {
-        let mut s = State {
-            presets: Presets::default(),
-            layout: Layout::default(),
-            editor: None,
-            keys: std::array::from_fn(|_| Key::default()),
-            kps: Kps::default(),
-            session: Session::default(),
-        };
+        let mut s = State::new(Presets::default());
         s.layout.add(2).unwrap();
         s.layout.kps = false;
         let now = Duration::ZERO;
@@ -292,6 +388,31 @@ mod tests {
         assert!(!s.input(2, true, now));
         assert_eq!(s.session.record.count(2), 1);
         assert_eq!(s.kps.count(), 1);
+    }
+    #[test]
+    fn failed_recovery_stays_paused_and_held_key_is_not_recounted() {
+        let ms = Duration::from_millis;
+        let mut s = State::new(Presets::default());
+        s.layout.add(2).unwrap();
+        s.resume(ms(0));
+        assert!(s.input(2, true, ms(50)));
+        s.interrupt(ms(100));
+        s.recover(ms(300), false, |_| true);
+        s.sync_with(ms(400), |_| true);
+        assert_eq!(s.kps.count(), 0);
+        assert_eq!(s.keys[2].intensity(ms(500), 1000), (0., None));
+        assert!(!s.input(2, true, ms(500)));
+        assert_eq!(s.session.elapsed(ms(900)), ms(100));
+        s.recover(ms(1100), true, |_| true);
+        assert!(!s.input(2, true, ms(1110)));
+        assert!(s.input(2, false, ms(1120)));
+        assert!(s.input(2, true, ms(1130)));
+        assert_eq!(s.session.record.total(), 2);
+        assert_eq!(s.session.elapsed(ms(1200)), ms(200));
+        s.interrupt(ms(1200));
+        s.editor = Some(Editor::default());
+        s.recover(ms(1300), true, |_| false);
+        assert_eq!(s.session.elapsed(ms(1500)), ms(200));
     }
     #[test]
     fn distinct_physical_labels() {
@@ -314,14 +435,7 @@ mod tests {
         }
         archive.pause(Duration::from_secs(3600));
         let path = storage::save(&dir, &archive.record).unwrap();
-        let mut s = State {
-            presets: Presets::default(),
-            layout: Layout::default(),
-            editor: None,
-            keys: std::array::from_fn(|_| Key::default()),
-            kps: Kps::default(),
-            session: Session::default(),
-        };
+        let mut s = State::new(Presets::default());
         s.layout.add(2).unwrap();
         s.resume(Duration::ZERO);
         std::thread::scope(|scope| {

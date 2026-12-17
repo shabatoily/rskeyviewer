@@ -11,8 +11,8 @@ cargo run --release
 ```
 
 - 첫 실행 시 macOS의 입력 모니터링 권한 요청 확인. 거부된 경우 시스템 설정 → 개인정보 보호 및 보안 → 입력 모니터링에서 요청한 앱을 허용한 뒤 재실행.
-- 다른 앱에 포커스가 있어도 키보드 누름과 뗌 이벤트 수신. 대상 키만 화면에 반영하며 입력 내용은 저장하지 않음.
-- 종료하려면 메뉴 막대의 **RS Keys**로 편집 화면을 열고 창 닫기.
+- 다른 앱에 포커스가 있어도 키보드 누름과 뗌 이벤트 수신. 선택한 키의 초별 횟수만 집계. 입력 문자열과 개별 입력 순서는 저장하지 않음.
+- 종료하려면 메뉴 막대의 **RS Keys → Quit** 선택.
 
 ## 키 등록과 편집
 
@@ -20,9 +20,18 @@ cargo run --release
 2. 키를 드래그해 이동하고 오른쪽 아래 모서리를 드래그해 크기 조절. **Grid**로 8단위 격자 맞춤 전환. 선택 후 **Remove**로 삭제.
 3. **Counts**와 **KPS**로 숫자 표시, **On top**으로 항상 위, **Clear BG**로 투명 배경, **Click thru**로 클릭 통과 전환.
 4. **Done**으로 저장 후 보기 전환. **Cancel**로 이전 구성 복원. 등록된 키가 없으면 편집 화면 유지.
-5. 클릭 통과 중에도 macOS 메뉴 막대의 **RS Keys**를 눌러 편집 복귀.
+5. 클릭 통과 중에도 macOS 메뉴 막대의 **RS Keys → Edit layout**으로 편집 복귀.
 
-배치와 옵션은 `~/Library/Application Support/rskeyviewer/settings.json`에 저장. 편집 중에는 집계를 멈추고 KPS 초기화. 키별 누적 횟수는 앱 종료 전까지 유지. [세션 기록](./docs/ROADMAP.md)은 다음 단계에서 구현 예정.
+배치와 옵션은 `~/Library/Application Support/rskeyviewer/settings.json`에 저장. 편집 중에는 집계를 멈추고 KPS 초기화.
+
+## 통계와 기록
+
+- **RS Keys → Statistics & history**에서 현재 세션의 초별 입력량과 키별 횟수·비율 확인. 통계 창을 닫아도 집계 유지.
+- 막대에 마우스를 올리면 해당 초의 횟수 표시. 클릭 또는 드래그로 구간 선택. 방향키로 이동하고 Shift와 함께 눌러 범위 확장.
+- **Peak**로 완료된 초 중 입력량이 가장 많은 첫 구간 선택. **All seconds**로 전체 범위 복귀. 그래프는 한 번에 60초 표시.
+- **End session**으로 저장 후 집계 정지. **Start new**로 새 세션 시작. **Reset**은 확인 후 현재 집계만 버리고 재시작.
+- 왼쪽 목록에서 이전 기록 조회. **Delete selected** 또는 **Delete all**은 확인 후 저장된 기록만 삭제. **Current session**으로 실시간 화면 복귀.
+- 입력이 있는 세션은 수동 종료 또는 정상적인 앱 종료 시 `~/Library/Application Support/rskeyviewer/sessions/`에 JSON으로 저장. 강제 종료 시 미저장 기록 유실 가능.
 
 ## 검증
 
@@ -30,4 +39,5 @@ cargo run --release
 cargo fmt --check
 cargo test
 cargo clippy --all-targets -- -D warnings
+cargo test --release input_during_history_read -- --ignored --nocapture
 ```

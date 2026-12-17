@@ -2,7 +2,6 @@ use std::time::Duration;
 
 #[derive(Default)]
 pub struct Key {
-    pub count: u64,
     held: bool,
     visible_until: Duration,
 }
@@ -20,7 +19,6 @@ impl Key {
         self.held = down;
         if down {
             // 한 프레임 안에 끝나는 탭도 보이도록 표시만 연장
-            self.count += 1;
             self.visible_until = now + Duration::from_millis(32);
         }
         true

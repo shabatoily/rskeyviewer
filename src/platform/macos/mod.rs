@@ -3,6 +3,8 @@ use crate::presets::{Presets, Style};
 mod history;
 use crate::{stats::Session, storage};
 mod labels;
+#[cfg(any(test, feature = "latency-check"))]
+mod latency;
 mod ui;
 use crate::{
     keys::{Key, Kps},
@@ -160,7 +162,7 @@ impl State {
     }
 }
 struct Viewer {
-    tap: CFRetained<CFMachPort>,
+    tap: Option<CFRetained<CFMachPort>>,
     status: Retained<NSStatusItem>,
     start: Instant,
     state: RefCell<State>,
@@ -183,8 +185,31 @@ fn held(code: u16) -> bool {
     CGEventSource::key_state(CGEventSourceStateID::CombinedSessionState, code)
 }
 impl Viewer {
+    fn install(
+        mtm: MainThreadMarker,
+        tap: Option<CFRetained<CFMachPort>>,
+        path: PathBuf,
+        presets: Presets,
+    ) -> Result<(), &'static str> {
+        let (window, canvas, buttons, status) = ui::create(mtm)?;
+        let v = Self {
+            tap,
+            status,
+            start: Instant::now(),
+            state: RefCell::new(State::new(presets)),
+            window,
+            canvas,
+            buttons,
+            timer: Cell::new(None),
+            path,
+            history: history::History::default(),
+        };
+        VIEWER.with(|slot| slot.set(v).map_err(|_| "Viewer already initialized"))
+    }
     fn monitoring_ready(&self) -> bool {
-        self.tap.is_valid() && CGEvent::tap_is_enabled(&self.tap) && CGPreflightListenEventAccess()
+        self.tap.as_ref().is_some_and(|tap| {
+            tap.is_valid() && CGEvent::tap_is_enabled(tap) && CGPreflightListenEventAccess()
+        })
     }
     fn pause_monitoring(&self, sleep: bool) {
         let mut s = self.state.borrow_mut();
@@ -195,8 +220,11 @@ impl Viewer {
         self.history.refresh_live();
     }
     fn recover_monitoring(&self) {
-        if self.tap.is_valid() && CGPreflightListenEventAccess() {
-            CGEvent::tap_enable(&self.tap, true);
+        if let Some(tap) = &self.tap
+            && tap.is_valid()
+            && CGPreflightListenEventAccess()
+        {
+            CGEvent::tap_enable(tap, true);
         }
         let ready = self.monitoring_ready();
         let mut s = self.state.borrow_mut();
@@ -289,6 +317,15 @@ unsafe extern "C-unwind" fn on_event(
 
 pub fn run() -> Result<(), &'static str> {
     let mtm = MainThreadMarker::new().ok_or("Main thread required")?;
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--check-latency")
+    {
+        #[cfg(feature = "latency-check")]
+        return latency::run(mtm);
+        #[cfg(not(feature = "latency-check"))]
+        return Err("Rebuild with --features latency-check");
+    }
     let path = PathBuf::from(std::env::var_os("HOME").ok_or("Missing home directory")?)
         .join("Library/Application Support/rskeyviewer/settings.json");
     let presets = Presets::load(&path)
@@ -319,24 +356,11 @@ pub fn run() -> Result<(), &'static str> {
     .ok_or("Unable to start keyboard monitoring")?;
     let source = CFMachPort::new_run_loop_source(None, Some(&tap), 0)
         .ok_or("Unable to create input source")?;
-    let (window, canvas, buttons, status) = ui::create(mtm)?;
-    window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    let empty = presets.current().tiles.is_empty();
-    let state = State::new(presets);
-    VIEWER.with(|slot| {
-        let v = slot.get_or_init(|| Viewer {
-            tap,
-            status,
-            start: Instant::now(),
-            state: RefCell::new(state),
-            window,
-            canvas,
-            buttons,
-            timer: Cell::new(None),
-            path,
-            history: history::History::default(),
-        });
-        if empty {
+    Viewer::install(mtm, Some(tap), path, presets)?;
+    with_view(|v| {
+        v.window
+            .setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        if v.state.borrow().layout.tiles.is_empty() {
             v.edit()
         } else {
             v.state.borrow_mut().sync(v.start.elapsed());
@@ -456,8 +480,7 @@ mod tests {
                 assert!(black_box(s.input(2, n % 2 == 0, Duration::from_millis(n))));
                 samples.push(start.elapsed());
             }
-            samples.sort_unstable();
-            println!("State::input p99 {:?}", samples[99_000]);
+            latency::check("State::input during history reads", &mut samples);
             assert_eq!(s.session.record.total(), 50_000);
         });
         std::fs::remove_file(path).unwrap();

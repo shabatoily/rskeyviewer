@@ -45,9 +45,16 @@ cargo run --release
 
 ## 검증
 
+[플랫폼별 성능 측정 이력](./benchmark/README.md)
+
 ```sh
 cargo fmt --check
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo test --release input_during_history_read -- --ignored --nocapture
+cargo run --release --features latency-check -- --check-latency
 ```
+
+- 기록 조회 중 상태 처리와 macOS 콜백 처리 각각 p99 100µs 초과 시 실패.
+- 마지막 명령은 macOS 그래픽 세션에서 임시 창 사용. 입력 감시와 시스템 이벤트 전송 없이 4키 합성 이벤트를 콜백에 직접 전달. 설정과 기록 파일 접근 없음.
+- 해제 효과 0ms·150ms 설정에서 각각 8,000건 측정. 콜백부터 화면 갱신 요청까지와 AppKit 그리기 작업을 별도 집계. 그리기 시간은 참고값이며 실제 모니터 표시 지연 및 해제 애니메이션 전체 재생 시간은 측정 범위에서 제외.

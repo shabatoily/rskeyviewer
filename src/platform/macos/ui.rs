@@ -438,6 +438,8 @@ impl Viewer {
         }
     }
     fn draw(&self) {
+        #[cfg(feature = "latency-check")]
+        latency::FRAMES.set(latency::FRAMES.get() + 1);
         let mut s = self.state.borrow_mut();
         let now = self.start.elapsed();
         let edit = s.editor.is_some();

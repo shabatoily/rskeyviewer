@@ -78,6 +78,40 @@ mod tests {
     use crate::stats::Session;
     use std::time::Duration;
     #[test]
+    fn rejects_inconsistent_seconds_even_when_totals_match() {
+        let mut session = Session::default();
+        session.resume(Duration::ZERO);
+        for (sec, key) in [(0, 2), (0, 3), (2, 2), (4, 3)] {
+            session.press(key, Duration::from_secs(sec));
+        }
+        session.pause(Duration::from_secs(5));
+        let path = std::env::temp_dir().join(format!("rskey-invalid-{}.json", std::process::id()));
+        let valid = serde_json::to_value(&session.record).unwrap();
+        fs::write(&path, serde_json::to_vec(&valid).unwrap()).unwrap();
+        assert_eq!(
+            read(&path).unwrap().peak(Duration::from_secs(5)),
+            Some((0, 2))
+        );
+        for (field, value) in [
+            ("all", serde_json::json!([[1, 2], [2, 3], [4, 4]])),
+            ("all", serde_json::json!([[0, 1], [2, 3], [4, 4]])),
+            (
+                "keys",
+                serde_json::json!({"2":[[0,1],[2,2]],"3":[[0,1],[2,2]]}),
+            ),
+            ("peak", serde_json::json!([2, 2])),
+        ] {
+            let mut bad = valid.clone();
+            bad[field] = value;
+            fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+            assert_eq!(
+                read(&path).err().unwrap().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        fs::remove_file(path).unwrap();
+    }
+    #[test]
     fn failed_write_preserves_record_for_retry() {
         let dir = std::env::temp_dir().join(format!("rskey-sessions-{}", std::process::id()));
         let mut s = Session::default();

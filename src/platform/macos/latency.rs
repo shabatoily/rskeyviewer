@@ -15,13 +15,37 @@ pub(super) fn check(label: &str, samples: &mut [Duration]) {
 
 #[cfg(feature = "latency-check")]
 pub(super) fn run(mtm: MainThreadMarker) -> Result<(), &'static str> {
-    let _app = NSApplication::sharedApplication(mtm);
+    let app = NSApplication::sharedApplication(mtm);
+    let mut args = std::env::args().skip(2);
+    let mode = args.next().unwrap_or_default();
+    let quick = match args.next().as_deref() {
+        None => false,
+        Some("--quick") => true,
+        _ => return Err("Expected --quick"),
+    };
+    if args.next().is_some() {
+        return Err("Unexpected benchmark argument");
+    }
     let mut presets = Presets::default();
+    let rate = match mode.as_str() {
+        "" | "macbook" => None,
+        "heavy" => Some(100),
+        "normal" | "four" => Some(10),
+        _ => return Err("Unknown benchmark scenario"),
+    };
+    if !mode.is_empty() {
+        builtins::install(&mut presets);
+        presets.active = if mode == "four" { "4 Keys" } else { "MacBook" }.into();
+        assert_eq!(
+            presets.current().tiles.len(),
+            if mode == "four" { 4 } else { 77 }
+        );
+    }
     let mut layout = Layout::default();
     let mut events = Vec::new();
     for down in [true, false] {
         for code in [2, 3, 38, 40] {
-            if down {
+            if down && mode.is_empty() {
                 layout.add(code)?;
             }
             let kind = if down {
@@ -34,8 +58,24 @@ pub(super) fn run(mtm: MainThreadMarker) -> Result<(), &'static str> {
             events.push((kind, event));
         }
     }
-    presets.update(layout);
+    if mode.is_empty() {
+        presets.update(layout);
+    }
     Viewer::install(mtm, None, PathBuf::new(), presets)?;
+    if let Some(rate) = rate {
+        return measure_load(&app, rate, quick, move |index| {
+            let (kind, event) = &events[index];
+            // 합성 이벤트는 앱 내부 콜백에만 전달하며 시스템 입력 큐에는 게시하지 않음
+            unsafe {
+                on_event(
+                    std::ptr::null_mut(),
+                    *kind,
+                    NonNull::from(&**event),
+                    std::ptr::null_mut(),
+                );
+            }
+        });
+    }
     with_view(|v| {
         v.configure();
         v.window.orderFront(None);
@@ -81,7 +121,15 @@ pub(super) fn run(mtm: MainThreadMarker) -> Result<(), &'static str> {
             for code in [2, 3, 38, 40] {
                 assert_eq!(v.state.borrow().session.record.count(code), 1000)
             }
-            println!("fade={fade}ms, 4-key AppKit draw p99 {:?}", p99(&mut draws));
+            let draw = p99(&mut draws);
+            println!("fade={fade}ms, 4-key AppKit draw p99 {draw:?}");
+            if mode == "macbook" {
+                println!(
+                    "LATENCY {fade} {} {}",
+                    p99(&mut callbacks).as_nanos(),
+                    draw.as_nanos()
+                );
+            }
             check("Callback through invalidation", &mut callbacks);
         }
         v.window.orderOut(None);
@@ -103,4 +151,128 @@ fn fails_over_budget() {
     let mut samples = [Duration::ZERO; 100];
     samples[..2].fill(Duration::from_micros(101));
     check("regression", &mut samples);
+}
+
+#[cfg(feature = "latency-check")]
+fn measure_load(
+    app: &NSApplication,
+    rate: usize,
+    quick: bool,
+    send: impl Fn(usize) + 'static,
+) -> Result<(), &'static str> {
+    let idle_secs = if quick {
+        2.
+    } else if rate == 100 {
+        60.
+    } else {
+        3.
+    };
+    let phase_len = rate
+        * if quick {
+            2
+        } else if rate == 100 {
+            30
+        } else {
+            15
+        };
+    with_view(|v| {
+        v.configure();
+        v.window.setIgnoresMouseEvents(true);
+        v.window.setLevel(NSNormalWindowLevel);
+        v.window.orderFront(None);
+        v.window.display();
+        v.state.borrow_mut().resume(v.start.elapsed());
+    });
+    let step = Cell::new(0usize);
+    let load = RcBlock::new(move |timer: NonNull<NSTimer>| {
+        with_view(|v| {
+            let i = step.get();
+            if i == 0 || i == phase_len {
+                v.state.borrow_mut().layout.style.fade_ms = Some(if i == 0 { 0 } else { 150 });
+                println!("LOAD {i} frames={}", FRAMES.get());
+            }
+            // 같은 키의 두 번째 누름은 집계에서 제외되고, 뒤쪽 네 이벤트는 뗌에 해당
+            let key = i % 4;
+            send(key);
+            send(key);
+            send(key + 4);
+            step.set(i + 1);
+            if (i + 1).is_multiple_of(rate * 5) || i + 1 == phase_len * 2 {
+                let s = v.state.borrow();
+                println!(
+                    "PROGRESS {} frames={} count={} kps={}",
+                    i + 1,
+                    FRAMES.get(),
+                    s.session.record.total(),
+                    s.kps.count()
+                );
+                assert_eq!(s.session.record.total(), (i + 1) as u64);
+                assert!(!v.kps_view.isHidden() && v.displayed_kps.get() > 0);
+            }
+            if i + 1 == phase_len * 2 {
+                // 현재 실행 중인 반복 타이머를 중지한 뒤 마지막 KPS 만료까지 대기
+                unsafe {
+                    timer.as_ref().invalidate();
+                }
+                let end = RcBlock::new(move |_: NonNull<NSTimer>| {
+                    with_view(|v| {
+                        let s = v.state.borrow();
+                        let counts = [2, 3, 38, 40].map(|code| s.session.record.count(code));
+                        assert_eq!(counts, [(phase_len / 2) as u64; 4]);
+                        assert_eq!(s.kps.count(), 0);
+                        assert_eq!(v.displayed_kps.get(), 0);
+                        assert!(
+                            v.timer.borrow().is_none()
+                                && v.kps_at.get().is_none()
+                                && v.pending.borrow().is_empty()
+                        );
+                        println!(
+                            "END frames={} total={} kps=0 counts={counts:?}",
+                            FRAMES.get(),
+                            s.session.record.total()
+                        );
+                        std::process::exit(0);
+                    })
+                });
+                unsafe {
+                    NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+                        if quick { 1.5 } else { 3. },
+                        false,
+                        &end,
+                    );
+                }
+            }
+        })
+    });
+    let idle = RcBlock::new(move |_: NonNull<NSTimer>| {
+        let frames = FRAMES.get();
+        println!("IDLE frames={frames}");
+        let load = load.clone();
+        let start = RcBlock::new(move |_: NonNull<NSTimer>| {
+            println!(
+                "IDLE_DONE frames={} delta={}",
+                FRAMES.get(),
+                FRAMES.get() - frames
+            );
+            unsafe {
+                NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+                    1. / rate as f64,
+                    true,
+                    &load,
+                );
+            }
+        });
+        unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_repeats_block(idle_secs, false, &start);
+        }
+    });
+    unsafe {
+        NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+            if quick { 0.5 } else { 2. },
+            false,
+            &idle,
+        );
+    }
+    app.run();
+    Err("Benchmark interrupted")
 }

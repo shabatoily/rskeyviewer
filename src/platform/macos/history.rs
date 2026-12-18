@@ -57,6 +57,7 @@ pub(super) struct History {
     page: RefCell<Page>,
     pub(super) busy: Cell<bool>,
     ticking: Cell<bool>,
+    input_pending: Cell<bool>,
 }
 impl History {
     fn refresh(&self) {
@@ -69,6 +70,25 @@ impl History {
     pub(super) fn refresh_live(&self) {
         if self.window.get().is_some() && self.page.borrow().archive.is_none() {
             self.refresh()
+        }
+    }
+    pub(super) fn input_changed(&self) {
+        if self.input_pending.get()
+            || !self.window.get().is_some_and(|w| w.isVisible())
+            || self.page.borrow().archive.is_some()
+        {
+            return;
+        }
+        self.input_pending.set(true);
+        let block = RcBlock::new(|_: NonNull<NSTimer>| {
+            with_view(|v| {
+                v.history.input_pending.set(false);
+                v.history.refresh_live();
+            })
+        });
+        // 통계 창의 연속 입력만 50ms 단위로 병합. 오버레이와 직접 조작은 즉시 갱신
+        unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.05, false, &block);
         }
     }
     fn tick(&self, elapsed: Duration) {

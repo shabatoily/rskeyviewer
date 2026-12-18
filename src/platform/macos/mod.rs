@@ -90,6 +90,7 @@ struct State {
     layout: Layout,
     editor: Option<Editor>,
     keys: [Key; 128],
+    tile_index: [Option<usize>; 128],
     kps: Kps,
     session: Session,
 }
@@ -101,6 +102,7 @@ impl State {
             layout: presets.current().clone(),
             presets,
             editor: None,
+            tile_index: [None; 128],
             keys: std::array::from_fn(|_| Key::default()),
             kps: Kps::default(),
             session: Session::default(),
@@ -108,6 +110,11 @@ impl State {
     }
 
     fn resume(&mut self, now: Duration) {
+        // 편집 종료·프리셋 전환·감지 재개 시 재구성. 집계 종료 후에도 키 강조에 사용
+        self.tile_index.fill(None);
+        for (i, t) in self.layout.tiles.iter().enumerate() {
+            self.tile_index[t.code as usize] = Some(i);
+        }
         self.session.record.preset.clone_from(&self.presets.active);
         if self.monitoring
             && self.editor.is_none()
@@ -150,7 +157,10 @@ impl State {
     fn input(&mut self, code: u16, down: bool, now: Duration) -> bool {
         if !self.monitoring
             || self.editor.is_some()
-            || !self.layout.tiles.iter().any(|t| t.code == code)
+            || self
+                .tile_index
+                .get(code as usize)
+                .is_none_or(Option::is_none)
         {
             return false;
         }
@@ -178,6 +188,9 @@ struct Viewer {
     canvas: Retained<Canvas>,
     overlay_top_left: Cell<Option<NSPoint>>,
     buttons: Vec<Retained<NSButton>>,
+    kps_at: Cell<Option<Duration>>,
+    kps_view: Retained<ui::KpsView>,
+    displayed_kps: Cell<usize>,
     timer: RefCell<Option<(Duration, Retained<NSTimer>)>>,
     pending: RefCell<Vec<Refresh>>,
     text_cache: RefCell<Vec<ui::TileText>>,
@@ -203,6 +216,7 @@ impl Viewer {
         presets: Presets,
     ) -> Result<(), &'static str> {
         let (window, canvas, buttons, status) = ui::create(mtm)?;
+        let kps_view = ui::KpsView::create(&canvas);
         let v = Self {
             tap,
             status,
@@ -213,6 +227,9 @@ impl Viewer {
             buttons,
             overlay_top_left: Cell::new(None),
             timer: RefCell::default(),
+            kps_at: Cell::new(None),
+            kps_view,
+            displayed_kps: Cell::new(0),
             pending: RefCell::default(),
             text_cache: RefCell::default(),
             path,
@@ -259,7 +276,13 @@ impl Viewer {
         self.canvas.setNeedsDisplay(true)
     }
     fn schedule(&self) {
-        let next = self.pending.borrow().iter().map(|r| r.at).min();
+        let next = self
+            .pending
+            .borrow()
+            .iter()
+            .map(|r| r.at)
+            .chain(self.kps_at.get())
+            .min();
         let mut timer = self.timer.borrow_mut();
         if timer.as_ref().map(|t| t.0) == next {
             return;
@@ -272,14 +295,22 @@ impl Viewer {
             with_view(|v| {
                 v.timer.borrow_mut().take();
                 let now = v.start.elapsed();
-                v.pending.borrow_mut().retain(|r| {
-                    // 진행 중인 페이드는 같은 프레임에 모으고 최소 강조 시간과 KPS 만료는 보존
-                    if r.at <= now || r.fading {
-                        v.canvas.setNeedsDisplayInRect(r.area);
-                        return false;
-                    }
-                    true
-                });
+                if v.kps_at.get().is_some_and(|at| at <= now) {
+                    v.refresh_kps(&mut v.state.borrow_mut(), now);
+                }
+                // KPS만 만료된 경우에는 다음 애니메이션 프레임을 앞당기지 않음
+                let mut pending = v.pending.borrow_mut();
+                if pending.iter().any(|r| r.at <= now) {
+                    pending.retain(|r| {
+                        // 진행 중인 페이드는 같은 프레임에 모으고 최소 강조 시간과 KPS 만료는 보존
+                        if r.at <= now || r.fading {
+                            v.canvas.setNeedsDisplayInRect(r.area);
+                            return false;
+                        }
+                        true
+                    });
+                }
+                drop(pending);
                 v.schedule();
             })
         });
@@ -333,9 +364,9 @@ unsafe extern "C-unwind" fn on_event(
             kind == CGEventType::KeyDown
         };
         if v.state.borrow_mut().input(code, down, v.start.elapsed()) {
-            v.invalidate_key(code, down);
+            v.invalidate_key(code);
             if down {
-                v.history.refresh_live()
+                v.history.input_changed()
             }
         }
     });
@@ -448,6 +479,23 @@ mod tests {
         assert!(!s.input(2, true, now));
         assert_eq!(s.session.record.count(2), 1);
         assert_eq!(s.kps.count(), 1);
+    }
+    #[test]
+    fn tile_lookup_tracks_edits_even_when_session_stopped() {
+        let mut s = State::new(Presets::default());
+        s.layout.add(2).unwrap();
+        s.layout.add(3).unwrap();
+        s.resume(Duration::ZERO);
+        assert_eq!(s.tile_index[3], Some(1));
+        s.session.pause(Duration::ZERO);
+        s.session.stopped = true;
+        s.layout.tiles.remove(0);
+        s.sync_with(Duration::ZERO, |_| false);
+        assert_eq!(s.tile_index[3], Some(0));
+        assert!(!s.input(2, true, Duration::ZERO));
+        assert!(!s.input(u16::MAX, true, Duration::ZERO));
+        assert!(s.input(3, true, Duration::ZERO));
+        assert_eq!(s.session.record.total(), 0);
     }
     #[test]
     fn failed_recovery_stays_paused_and_held_key_is_not_recounted() {

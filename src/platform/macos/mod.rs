@@ -161,6 +161,12 @@ impl State {
         true
     }
 }
+struct Refresh {
+    at: Duration,
+    area: NSRect,
+    fading: bool,
+}
+
 struct Viewer {
     tap: Option<CFRetained<CFMachPort>>,
     status: Retained<NSStatusItem>,
@@ -169,7 +175,9 @@ struct Viewer {
     window: Retained<NSWindow>,
     canvas: Retained<Canvas>,
     buttons: Vec<Retained<NSButton>>,
-    timer: Cell<Option<Duration>>,
+    timer: RefCell<Option<(Duration, Retained<NSTimer>)>>,
+    pending: RefCell<Vec<Refresh>>,
+    text_cache: RefCell<Vec<ui::TileText>>,
     path: PathBuf,
     history: history::History,
 }
@@ -200,7 +208,9 @@ impl Viewer {
             window,
             canvas,
             buttons,
-            timer: Cell::new(None),
+            timer: RefCell::default(),
+            pending: RefCell::default(),
+            text_cache: RefCell::default(),
             path,
             history: history::History::default(),
         };
@@ -244,27 +254,40 @@ impl Viewer {
     fn redraw(&self) {
         self.canvas.setNeedsDisplay(true)
     }
-    fn schedule(&self, deadline: Duration) {
-        if self.timer.get().is_some_and(|old| old <= deadline) {
+    fn schedule(&self) {
+        let next = self.pending.borrow().iter().map(|r| r.at).min();
+        let mut timer = self.timer.borrow_mut();
+        if timer.as_ref().map(|t| t.0) == next {
             return;
         }
-        self.timer.set(Some(deadline));
+        if let Some((_, old)) = timer.take() {
+            old.invalidate();
+        }
+        let Some(deadline) = next else { return };
         let block = RcBlock::new(move |_: NonNull<NSTimer>| {
             with_view(|v| {
-                if v.timer.get() == Some(deadline) {
-                    v.timer.set(None);
-                    v.redraw();
-                }
+                v.timer.borrow_mut().take();
+                let now = v.start.elapsed();
+                v.pending.borrow_mut().retain(|r| {
+                    // 진행 중인 페이드는 같은 프레임에 모으고 최소 강조 시간과 KPS 만료는 보존
+                    if r.at <= now || r.fading {
+                        v.canvas.setNeedsDisplayInRect(r.area);
+                        return false;
+                    }
+                    true
+                });
+                v.schedule();
             })
         });
-        // 메인 런 루프의 일회성 타이머에 만료 시각만 복사
-        unsafe {
+        // 일회성 타이머를 메인 런 루프에서만 등록하고 교체
+        let handle = unsafe {
             NSTimer::scheduledTimerWithTimeInterval_repeats_block(
                 deadline.saturating_sub(self.start.elapsed()).as_secs_f64(),
                 false,
                 &block,
-            );
-        }
+            )
+        };
+        *timer = Some((deadline, handle));
     }
 }
 unsafe extern "C-unwind" fn on_event(

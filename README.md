@@ -17,13 +17,31 @@ cargo run --release
 - 다른 앱에 포커스가 있어도 키보드 누름과 뗌 이벤트 수신. 선택한 키의 초별 횟수만 집계. 입력 문자열과 개별 입력 순서는 저장하지 않음.
 - 종료하려면 메뉴 막대의 **RS Keys → Quit** 선택.
 
+## 기본 프리셋
+
+첫 실행 시 **MacBook** 배치를 편집 화면에서 확인. **Done**을 누르면 표시된 키 전체의 집계 시작. 첫 화면에서 **Cancel**은 초기 배치를 복원하고 편집 유지. **Switch…**로 다른 배치 선택 가능.
+
+![MacBook 기본 프리셋의 77키 배치](docs/images/macbook.png)
+
+| 프리셋 | 표시 키 |
+| --- | --- |
+| MacBook | ANSI 배열 77키, F1~F12와 역 T자 방향키 포함. Touch ID 제외 |
+| WASD | W·A·S·D, 왼쪽 Shift·Control, Space |
+| 4 Keys | D·F / J·K |
+| 7 Keys | S·D·F / Space / J·K·L |
+| Empty | 직접 등록용 빈 배치 |
+
+기존 사용자는 현재 프리셋 유지. **RS Keys → Switch preset…**에서 선택. 같은 이름의 사용자 배치는 유지하고 없는 기본 프리셋만 추가. 기본 프리셋도 수정·복제·삭제 가능. MacBook 배치는 영문 각인 기준이며 키보드 설정에 따라 기능 키가 macOS에서 먼저 처리될 수 있음.
+
 ## 키 등록과 편집
 
-1. **Add keys**를 누른 뒤 편집 창에서 표시할 키를 차례로 입력. 중복 키는 기존 항목을 강조. **Finish**로 등록 종료, **Undo batch**로 이번 등록 취소.
+왼쪽 캔버스에서 키 배치 조정. 오른쪽 [설정 패널](docs/UI-UX.md#2-편집-화면)에서 키 배치, 숫자 표시, 오버레이, 외형, 프리셋을 그룹별로 설정.
+
+1. 빈 배치에서 시작하려면 **Switch… → Empty** 선택. **Add keys**를 누른 뒤 편집 창에서 표시할 키를 차례로 입력. 중복 키는 기존 항목을 강조. **Finish**로 등록 종료, **Undo batch**로 이번 등록 취소.
 2. 키를 드래그해 이동하고 오른쪽 아래 모서리를 드래그해 크기 조절. **Grid**로 8단위 격자 맞춤 전환. 선택 후 **Remove**로 삭제.
 3. **Counts**와 **KPS**로 숫자 표시, **On top**으로 항상 위, **Clear BG**로 투명 배경, **Click thru**로 클릭 통과 전환.
 4. **Done**으로 저장 후 보기 전환. **Cancel**로 이전 구성 복원. 등록된 키가 없으면 편집 화면 유지.
-5. 클릭 통과 중에도 macOS 메뉴 막대의 **RS Keys → Edit layout**으로 편집 복귀.
+5. 다시 설정하려면 ⌘Tab으로 앱을 활성화한 뒤 Apple 로고 옆 **rskeyviewer → Edit layout** 선택. 다른 앱 사용 중에는 오른쪽 **RS Keys → Edit layout**으로 바로 편집 가능. **Done** 또는 **Cancel**로 보기 복귀 시 기존 오버레이의 왼쪽 위 위치 유지.
 
 배치와 옵션은 `~/Library/Application Support/rskeyviewer/settings.json`에 저장. 편집 중에는 집계를 멈추고 KPS 초기화.
 
@@ -49,7 +67,7 @@ cargo run --release
 
 [성능 측정 이력](./benchmark/README.md) · [부분 렌더링 및 텍스트 캐싱 적용 후 재측정](./benchmark/2026-12-18-macos-03/README.md)
 
-M4 Pro · macOS 15.7.4 · Release에서 4키 합성 입력으로 측정. 유휴 60초 동안 추가 그리기 0회. 10 KPS에서 평균 CPU 3.18% / 8.14%, 100 KPS에서 13.29% / 14.06% (페이드 끔 / 150ms, 단일 코어 기준). 최대 RSS 32.20 MiB. 실제 게임 부하와 장시간 메모리 변화는 미측정.
+[MacBook 77키 표시 측정](benchmark/2026-12-18-macos-04/README.md)에서 10 KPS 평균 CPU 5.69% / 14.16%, 동일 빌드의 4 Keys는 3.19% / 8.53% (페이드 끔 / 150ms, 단일 코어 기준). M4 Pro · macOS 15.7.4 · Release에서 D·F·J·K 합성 입력 사용. 실제 게임 부하와 장시간 메모리 변화는 미측정.
 
 ```sh
 cargo fmt --check

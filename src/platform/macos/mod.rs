@@ -1,4 +1,5 @@
 mod appearance;
+mod builtins;
 use crate::presets::{Presets, Style};
 mod history;
 use crate::{stats::Session, storage};
@@ -74,6 +75,7 @@ define_class!(
 
 #[derive(Default)]
 struct Editor {
+    first_run: bool,
     preview: Key,
     original: Layout,
     selected: Option<usize>,
@@ -174,6 +176,7 @@ struct Viewer {
     state: RefCell<State>,
     window: Retained<NSWindow>,
     canvas: Retained<Canvas>,
+    overlay_top_left: Cell<Option<NSPoint>>,
     buttons: Vec<Retained<NSButton>>,
     timer: RefCell<Option<(Duration, Retained<NSTimer>)>>,
     pending: RefCell<Vec<Refresh>>,
@@ -208,6 +211,7 @@ impl Viewer {
             window,
             canvas,
             buttons,
+            overlay_top_left: Cell::new(None),
             timer: RefCell::default(),
             pending: RefCell::default(),
             text_cache: RefCell::default(),
@@ -351,7 +355,7 @@ pub fn run() -> Result<(), &'static str> {
     }
     let path = PathBuf::from(std::env::var_os("HOME").ok_or("Missing home directory")?)
         .join("Library/Application Support/rskeyviewer/settings.json");
-    let presets = Presets::load(&path)
+    let (presets, first_run) = builtins::load(&path)
         .map_err(|_| "Unable to read settings.json. Original settings preserved.")?;
     if !CGPreflightListenEventAccess() && !CGRequestListenEventAccess() {
         return Err(
@@ -383,7 +387,16 @@ pub fn run() -> Result<(), &'static str> {
     with_view(|v| {
         v.window
             .setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-        if v.state.borrow().layout.tiles.is_empty() {
+        if first_run {
+            let mut s = v.state.borrow_mut();
+            s.editor = Some(Editor {
+                first_run: true,
+                original: s.layout.clone(),
+                ..Default::default()
+            });
+            drop(s);
+            v.edit()
+        } else if v.state.borrow().layout.tiles.is_empty() {
             v.edit()
         } else {
             v.state.borrow_mut().sync(v.start.elapsed());

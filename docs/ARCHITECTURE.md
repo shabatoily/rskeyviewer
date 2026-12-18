@@ -20,6 +20,8 @@ flowchart TB
         appearance["appearance.rs<br/>프리셋 전환 · 스타일 편집"]
         labels["labels.rs<br/>키 코드별 표시 이름"]
         latency["latency.rs<br/>입력 지연 검사"]
+        builtins["builtins.rs<br/>기본 배치 · 기존 설정 병합"]
+        viewer --> builtins
         viewer --> ui
         viewer --> history
         viewer -.-> latency
@@ -40,6 +42,7 @@ flowchart TB
     entry -->|macOS · platform::run| viewer
     viewer --> keys
     viewer --> stats
+    builtins --> presets
     viewer --> presets
     appearance --> presets
     ui --> layout
@@ -125,9 +128,10 @@ macOS 저장 경로는 `~/Library/Application Support/rskeyviewer/`. Windows 저
 
 | 파일 | 저장 내용 |
 | --- | --- |
-| `settings.json` | 현재 프리셋 이름 `active`, 이름별 배치와 스타일 `layouts` |
+| `settings.json` | 현재 프리셋 이름 `active`, 이름별 배치와 스타일 `layouts`, 기본 프리셋 추가 여부 `builtins_installed` |
 | `sessions/<started_ms>-<pid>.json` | 시작 시각, 프리셋 이름, 집계 시간, 키별·전체 누적 이력, 최고 구간 캐시 |
 
+- `platform/macos/builtins.rs`에서 설정 파일이 없으면 MacBook을 선택하고 편집으로 시작. 기존 설정에는 동명 배치를 보존하며 기본 프리셋을 병합. 저장 후에는 삭제한 기본 프리셋을 자동 복구하지 않음.
 - `presets.rs`에서 이전 단일 배치를 Default로 불러오고 다음 저장 시 프리셋 형식으로 변환. 설정 읽기 실패 시 원본을 보존하고 시작 중단.
 - `storage.rs`에서 일반 기록 저장 시 같은 디렉터리의 임시 파일에 JSON 작성 후 `sync_all`과 `rename` 수행. 기록 목록은 파일명 기준 역순으로 조회하고 선택 시 상세 데이터 로드.
 - 프리셋 전환 시 입력이 있으면 `save_before_switch`로 새 기록을 하드 링크로 게시한 뒤 설정 교체. 설정 교체 실패 시 새 기록 삭제 시도. 삭제도 실패하면 두 오류를 함께 반환. 전환 실패 시 기존 세션 복원.

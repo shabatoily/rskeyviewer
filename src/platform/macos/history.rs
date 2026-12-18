@@ -19,6 +19,7 @@ fn date(ms: u64) -> String {
 }
 #[derive(Default)]
 struct Page {
+    mouse: bool,
     files: Vec<PathBuf>,
     dates: Vec<String>,
     first: usize,
@@ -214,6 +215,8 @@ fn make_window(mtm: MainThreadMarker) -> Retained<NSWindow> {
         ("Reset", 694, 14, 90),
         ("Delete selected", 12, 524, 175),
         ("Delete all", 12, 556, 175),
+        ("Keyboard", 220, 42, 100),
+        ("Mouse", 320, 42, 82),
     ]
     .into_iter()
     .enumerate()
@@ -380,6 +383,7 @@ impl Viewer {
         let mut s = self.state.borrow_mut();
         s.session = Session::default();
         s.kps = Kps::default();
+        s.cps = Kps::default();
         s.resume(self.start.elapsed());
         drop(s);
         let mut p = self.history.page.borrow_mut();
@@ -405,7 +409,7 @@ impl Viewer {
             5 => {
                 let s = self.state.borrow();
                 let r = p.archive.as_ref().map_or(&s.session.record, |a| &a.1);
-                if p.row + ROWS < r.frequency(0, end).len() {
+                if p.row + ROWS < r.counts(p.mouse).frequency(0, end).len() {
                     p.row += ROWS
                 }
             }
@@ -417,7 +421,7 @@ impl Viewer {
             8 => {
                 let s = self.state.borrow();
                 let r = p.archive.as_ref().map_or(&s.session.record, |a| &a.1);
-                if let Some((sec, _)) = r.peak(elapsed) {
+                if let Some((sec, _)) = r.counts(p.mouse).peak(elapsed) {
                     p.select(sec, false);
                     p.offset = Some(sec.saturating_sub(30))
                 }
@@ -443,6 +447,10 @@ impl Viewer {
                     self.restart()
                 }
             }
+            14 | 15 => {
+                p.mouse = tag == 15;
+                p.row = 0;
+            }
             12 | 13 => {
                 drop(p);
                 self.delete(tag == 13)
@@ -463,6 +471,7 @@ impl Viewer {
         s.session.pause(self.start.elapsed());
         s.session.stopped = true;
         s.kps = Kps::default();
+        s.cps = Kps::default();
         self.redraw();
         if s.session.record.total() == 0 {
             return Reply::TerminateNow;
@@ -557,14 +566,20 @@ impl Viewer {
             16,
             240,
         );
+        let r = r.counts(p.mouse);
+        let (unit, items) = if p.mouse {
+            ("clicks", "buttons")
+        } else {
+            ("presses", "keys")
+        };
         let peak = r
             .peak(elapsed)
             .map_or("—".into(), |(sec, n)| format!("{n}/s at {}", clock(sec)));
         label(
-            &format!("{} presses     Peak {peak}", r.total()),
-            220,
+            &format!("{} {unit}     Peak {peak}", r.total()),
+            406,
             44,
-            600,
+            410,
         );
         let (first, end) = p.span(elapsed);
         let (start, stop) = p
@@ -573,7 +588,7 @@ impl Viewer {
         let last = end.min(first + BARS);
         let max = (first..last).map(|t| r.at(t)).max().unwrap_or(0).max(1);
         let detail = match p.hover.map(|index| first + index) {
-            Some(sec) if sec < last => format!("{}   ·   {} presses", clock(sec), r.at(sec)),
+            Some(sec) if sec < last => format!("{}   ·   {} {unit}", clock(sec), r.at(sec)),
             _ => format!("Scale  0 – {max}  / sec"),
         };
         label(&detail, 610, 74, 206);
@@ -603,7 +618,7 @@ impl Viewer {
             "All seconds".into()
         };
         label(
-            &format!("{range}   ·   {total} presses   ·   {} keys", rows.len()),
+            &format!("{range}   ·   {total} {unit}   ·   {} {items}", rows.len()),
             222,
             326,
             480,

@@ -14,7 +14,7 @@ pub(super) fn load(path: &Path) -> io::Result<(Presets, bool)> {
         }
         Err(e) => return Err(e),
     };
-    if !presets.builtins_installed {
+    if !presets.builtins_installed || !presets.mouse_installed {
         install(&mut presets);
     }
     Ok((presets, false))
@@ -25,6 +25,20 @@ pub(super) fn install(presets: &mut Presets) {
     row(&mut wasd, 182, 0, &[13]);
     row(&mut wasd, 0, 64, &[56, 0, 1, 2]);
     row(&mut wasd, 0, 128, &[59, 49]);
+    if !presets.mouse_installed {
+        let mut mouse = wasd.clone();
+        mouse.cps = true;
+        mouse.tiles.push(tile(MOUSE, 384, 0, 72, 56));
+        mouse.tiles.push(tile(MOUSE + 1, 464, 0, 72, 56));
+        presets
+            .layouts
+            .entry("WASD + Mouse".into())
+            .or_insert(mouse);
+        presets.mouse_installed = true;
+    }
+    if presets.builtins_installed {
+        return;
+    }
     let mut four = Layout::default();
     row(&mut four, 0, 0, &[2, 3]);
     row(&mut four, 168, 0, &[38, 40]);
@@ -130,10 +144,11 @@ mod tests {
         let (p, first) = load(&path).unwrap();
         assert!(first);
         assert_eq!(p.active, "MacBook");
-        assert_eq!(p.layouts.len(), 5);
+        assert_eq!(p.layouts.len(), 6);
         for (name, n) in [
             ("MacBook", 77),
             ("WASD", 7),
+            ("WASD + Mouse", 9),
             ("4 Keys", 4),
             ("7 Keys", 7),
             ("Empty", 0),
@@ -164,6 +179,20 @@ mod tests {
         assert!(!path.exists());
     }
 
+    #[test]
+    fn mouse_upgrade_preserves_custom_names_and_deletions() {
+        let mut p = Presets::default();
+        install(&mut p);
+        p.mouse_installed = false;
+        p.layouts.remove("WASD");
+        p.layouts.insert("WASD + Mouse".into(), Layout::default());
+        install(&mut p);
+        assert!(!p.layouts.contains_key("WASD"));
+        assert!(!p.layouts["WASD + Mouse"].has_mouse());
+        p.layouts.remove("WASD + Mouse");
+        install(&mut p);
+        assert!(!p.layouts.contains_key("WASD + Mouse"));
+    }
     #[test]
     fn migration_preserves_user_layouts_and_deletions() {
         let path = std::env::temp_dir().join(format!("rskey-existing-{}.json", std::process::id()));

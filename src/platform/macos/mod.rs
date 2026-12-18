@@ -6,10 +6,11 @@ use crate::{stats::Session, storage};
 mod labels;
 #[cfg(any(test, feature = "latency-check"))]
 mod latency;
+mod mouse;
 mod ui;
 use crate::{
     keys::{Key, Kps},
-    layout::{Layout, Tile},
+    layout::{INPUTS, Layout, MOUSE, Tile},
 };
 use block2::RcBlock;
 use objc2::{ClassType, MainThreadOnly, define_class, rc::Retained, runtime::ProtocolObject};
@@ -89,9 +90,10 @@ struct State {
     presets: Presets,
     layout: Layout,
     editor: Option<Editor>,
-    keys: [Key; 128],
-    tile_index: [Option<usize>; 128],
+    keys: [Key; INPUTS],
+    tile_index: [Option<usize>; INPUTS],
     kps: Kps,
+    cps: Kps,
     session: Session,
 }
 impl State {
@@ -102,9 +104,10 @@ impl State {
             layout: presets.current().clone(),
             presets,
             editor: None,
-            tile_index: [None; 128],
+            tile_index: [None; INPUTS],
             keys: std::array::from_fn(|_| Key::default()),
             kps: Kps::default(),
+            cps: Kps::default(),
             session: Session::default(),
         }
     }
@@ -131,6 +134,7 @@ impl State {
         self.monitoring = false;
         self.session.pause(now);
         self.kps = Kps::default();
+        self.cps = Kps::default();
         for key in &mut self.keys {
             key.sync(false)
         }
@@ -150,6 +154,7 @@ impl State {
         }
         self.resume(now);
         self.kps = Kps::default();
+        self.cps = Kps::default();
         for t in &self.layout.tiles {
             self.keys[t.code as usize].sync(held(t.code));
         }
@@ -168,7 +173,11 @@ impl State {
             return false;
         }
         if down && self.session.press(code, now) {
-            self.kps.push(now)
+            if code >= MOUSE {
+                self.cps.push(now)
+            } else {
+                self.kps.push(now)
+            }
         }
         true
     }
@@ -180,6 +189,7 @@ struct Refresh {
 }
 
 struct Viewer {
+    mouse_tap: RefCell<Option<CFRetained<CFMachPort>>>,
     tap: Option<CFRetained<CFMachPort>>,
     status: Retained<NSStatusItem>,
     start: Instant,
@@ -191,6 +201,7 @@ struct Viewer {
     kps_at: Cell<Option<Duration>>,
     kps_view: Retained<ui::KpsView>,
     displayed_kps: Cell<usize>,
+    displayed_cps: Cell<usize>,
     timer: RefCell<Option<(Duration, Retained<NSTimer>)>>,
     pending: RefCell<Vec<Refresh>>,
     text_cache: RefCell<Vec<ui::TileText>>,
@@ -206,6 +217,12 @@ fn with_view(f: impl FnOnce(&Viewer)) {
     })
 }
 fn held(code: u16) -> bool {
+    if code >= MOUSE {
+        return CGEventSource::button_state(
+            CGEventSourceStateID::CombinedSessionState,
+            CGMouseButton((code - MOUSE).into()),
+        );
+    }
     CGEventSource::key_state(CGEventSourceStateID::CombinedSessionState, code)
 }
 impl Viewer {
@@ -219,6 +236,7 @@ impl Viewer {
         let kps_view = ui::KpsView::create(&canvas);
         let v = Self {
             tap,
+            mouse_tap: RefCell::default(),
             status,
             start: Instant::now(),
             state: RefCell::new(State::new(presets)),
@@ -230,6 +248,7 @@ impl Viewer {
             kps_at: Cell::new(None),
             kps_view,
             displayed_kps: Cell::new(0),
+            displayed_cps: Cell::new(0),
             pending: RefCell::default(),
             text_cache: RefCell::default(),
             path,
@@ -269,6 +288,7 @@ impl Viewer {
                 ns_string!("RS Paused")
             });
         }
+        self.update_mouse();
         self.redraw();
         self.history.refresh_live();
     }
@@ -352,16 +372,32 @@ unsafe extern "C-unwind" fn on_event(
         }
         //  일반 키 이벤트는 콜백이 반환될 때까지 유효
         let field = |f| CGEvent::integer_value_field(Some(unsafe { event.as_ref() }), f);
-        let Ok(code) = u16::try_from(field(CGEventField::KeyboardEventKeycode)) else {
-            return;
-        };
-        if kind == CGEventType::KeyDown && field(CGEventField::KeyboardEventAutorepeat) != 0 {
-            return;
-        }
-        let down = if kind == CGEventType::FlagsChanged {
-            held(code)
+        let (code, down) = if matches!(
+            kind,
+            CGEventType::KeyDown | CGEventType::KeyUp | CGEventType::FlagsChanged
+        ) {
+            let Ok(code) = u16::try_from(field(CGEventField::KeyboardEventKeycode)) else {
+                return;
+            };
+            if code >= MOUSE
+                || (kind == CGEventType::KeyDown
+                    && field(CGEventField::KeyboardEventAutorepeat) != 0)
+            {
+                return;
+            }
+            (
+                code,
+                if kind == CGEventType::FlagsChanged {
+                    held(code)
+                } else {
+                    kind == CGEventType::KeyDown
+                },
+            )
+        } else if let Some(input) = mouse::button(kind, field(CGEventField::MouseEventButtonNumber))
+        {
+            input
         } else {
-            kind == CGEventType::KeyDown
+            return;
         };
         if v.state.borrow_mut().input(code, down, v.start.elapsed()) {
             v.invalidate_key(code);
@@ -554,7 +590,7 @@ mod tests {
                 b.wait();
                 for _ in 0..30 {
                     let r = storage::read(file).unwrap();
-                    assert_eq!(r.frequency(0, 3600)[0].1, 3600);
+                    assert_eq!(r.counts(false).frequency(0, 3600)[0].1, 3600);
                 }
             });
             let mut samples = Vec::with_capacity(100_000);

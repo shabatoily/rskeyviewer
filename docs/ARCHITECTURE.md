@@ -55,7 +55,7 @@ flowchart TB
 
 ### 확장 계획
 
-[마우스 입력 확장](./MOUSE.md#4-구현-방향) 시 키 코드와 버튼 식별자를 구분하고 세션 시계와 렌더링 예약을 공유할 계획.
+[마우스 입력 확장](./MOUSE.md#4-구현-방향)은 별도 수신 전용 탭 사용. 키보드와 세션 시계 및 렌더링 예약 공유.
 
 Windows 지원 시 플랫폼 선택을 `platform/mod.rs`로 분리하고 `platform/windows/` 추가 예정. 현재 `Viewer`와 `State`가 담당하는 편집·보기 전환 및 세션 제어는 공통 `app.rs`로 분리할 후보.
 
@@ -73,7 +73,7 @@ Windows 지원 시 플랫폼 선택을 `platform/mod.rs`로 분리하고 `platfo
 
 - macOS는 [수신 전용 이벤트 탭](https://developer.apple.com/documentation/coregraphics/cgeventtapoptions/listenonly)으로 누름·뗌과 보조 키 변경을 관찰. 보조 키는 좌우 각각의 상태로 판정. 시작 시 권한이 없으면 허용 및 재실행 안내 후 종료. 실행 중 감지 중단 시 집계 일시 정지.
 - Windows에서는 앱 소유 창 한 곳에서 [백그라운드 키보드 입력](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-raw-input)을 수신. [RAWKEYBOARD](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawkeyboard)의 MakeCode와 E0/E1 접두사를 함께 사용하고 BREAK로 뗌 판정 예정.
-- macOS 물리 키 코드는 `u16`. `layout.rs`에서 0~127 범위와 중복 여부 검증. 편집 중에는 `labels.rs`에서 표시 이름을 찾을 수 있는 키만 등록. 플랫폼 간 키 코드 변환은 미구현.
+- macOS 물리 키 코드는 `u16`. `layout.rs`에서 키보드 0~127, 마우스 128~132 범위와 중복 여부 검증. 편집 중에는 `labels.rs`에서 표시 이름을 찾을 수 있는 키만 등록. 플랫폼 간 키 코드 변환은 미구현.
 
 - 게임 입력을 소비하거나 합성하지 않음. 투명 창 합성 비용, 클릭 통과, 보조 키 동작, 독점 전체 화면 호환성은 실기기 검증 대상.
 
@@ -90,7 +90,7 @@ OS 렌더링 요청 → 변경된 키·숫자·그래프 렌더링
 - `keys.rs`의 `Key`는 누름 시점부터 최소 32ms 강조. 첫 렌더링 전에 떼어도 `pending_draw`로 첫 강조 프레임 보존. 페이드 중 재입력 시 즉시 다시 강조. 집계에는 실제 입력 시각 사용.
 - `ui.rs`의 `invalidate_key`는 키 코드별 인덱스로 타일 하나를 찾아 갱신 요청. `draw`는 전체 배치 순서를 유지하며 AppKit의 갱신 사각형과 겹치는 후보만 `needsToDrawRect`로 재확인. 편집·창 재구성 등에는 전체 갱신 사용.
 - 타일의 라벨과 카운트에 각각 한 개의 `TextSlot` 사용. 내용, 영역 크기, 글꼴 이름·크기와 색상이 같으면 `NSAttributedString`과 측정 크기 재사용.
-- 별도 레이어를 가진 `KpsView`에 KPS 표시. 값이 바뀌면 해당 뷰만 갱신 요청. 키와 KPS 사이의 타일까지 갱신 영역에 포함되는 현상 방지.
+- 별도 레이어를 가진 `KpsView`에 KPS·CPS 표시. 값이 바뀌면 해당 뷰만 갱신 요청. 키와 KPS 사이의 타일까지 갱신 영역에 포함되는 현상 방지.
 - `Viewer::pending`의 타일별 기한과 `kps_at` 중 가장 이른 시각에 일회성 `NSTimer` 하나 예약. 기한 변경 시 기존 타이머 취소. 타일 만료 시 진행 중인 페이드도 함께 갱신. KPS만 만료되면 타일 갱신 생략. 페이드 갱신 간격은 최대 16ms로 요청.
 - `history.rs`의 통계 창은 현재 세션 표시 중 입력에 따른 갱신 요청만 50ms 단위로 병합. 초 경계와 사용자 조작은 별도 처리. 기록 파일 작업과 프리셋 전환은 `Viewer::job`에서 한 번에 한 건 처리하고 메인 큐로 결과 전달. 편집 완료 시 설정 저장은 동기 처리.
 
@@ -115,7 +115,7 @@ OS 렌더링 요청 → 변경된 키·숫자·그래프 렌더링
 
 | 데이터 | 표현 | 갱신 방식 |
 | --- | --- | --- |
-| 등록·눌림 상태 | `State.tile_index`, `[Key; 128]` | 편집 종료·프리셋 전환·감지 재개 시 인덱스 재구성. 입력 시 키 코드로 직접 조회 |
+| 등록·눌림 상태 | `State.tile_index`, `[Key; INPUTS]` | 편집 종료·프리셋 전환·감지 재개 시 인덱스 재구성. 입력 시 키 코드로 직접 조회 |
 | 실시간 KPS | `VecDeque<Duration>` | 새 누름과 KPS 표시 갱신 시 1초 이상 지난 항목 제거 |
 | 전체 이력 | `Record.all`의 `Series` | 입력이 있는 초마다 초 번호와 전체 누적 횟수 저장 |
 | 키별 이력 | `BTreeMap<u16, Series>` | 해당 키를 누른 초와 키별 누적 횟수 저장 |

@@ -99,6 +99,8 @@ impl Style {
 pub struct Presets {
     #[serde(default)]
     pub builtins_installed: bool,
+    #[serde(default)]
+    pub mouse_installed: bool,
     pub active: String,
     pub layouts: BTreeMap<String, Layout>,
 }
@@ -106,6 +108,7 @@ impl Default for Presets {
     fn default() -> Self {
         Self {
             builtins_installed: false,
+            mouse_installed: false,
             active: "Default".into(),
             layouts: BTreeMap::from([("Default".into(), Layout::default())]),
         }

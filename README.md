@@ -1,6 +1,6 @@
 # rskeyviewer
 
-macOS용 Rust 네이티브 키뷰어. 선택한 물리 키의 눌림 상태, 누적 횟수와 최근 1초 입력 수(KPS) 표시.
+macOS용 Rust 네이티브 키뷰어. 선택한 키와 마우스 버튼의 눌림 상태, 누적 횟수와 최근 1초 입력 수(KPS·CPS) 표시.
 
 [기능 명세](docs/FEATURES.md) · [UI/UX](docs/UI-UX.md) · [Rust 모듈 구조](docs/ARCHITECTURE.md#현재-rust-코드-구조) · [개발 로드맵](docs/ROADMAP.md) · [남은 작업](docs/TODO.md)
 
@@ -14,7 +14,7 @@ cargo run --release
 
 - 첫 실행 시 macOS의 입력 모니터링 권한 요청 확인. 거부된 경우 시스템 설정 → 개인정보 보호 및 보안 → 입력 모니터링에서 요청한 앱을 허용한 뒤 재실행.
 - 절전 또는 입력 감지 중단 시 집계 일시 정지. **RS Paused**가 표시되면 입력 모니터링 권한 확인 후 **Retry input monitoring** 선택. 복구되지 않으면 앱 재실행.
-- 다른 앱에 포커스가 있어도 키보드 누름과 뗌 이벤트 수신. 선택한 키의 초별 횟수만 집계. 입력 문자열과 개별 입력 순서는 저장하지 않음.
+- 다른 앱에 포커스가 있어도 키보드 누름과 뗌 이벤트 수신. 선택한 키와 마우스 버튼의 초별 횟수만 집계. 입력 문자열과 개별 입력 순서는 저장하지 않음.
 - 종료하려면 메뉴 막대의 **RS Keys → Quit** 선택.
 
 ## 기본 프리셋
@@ -27,6 +27,7 @@ cargo run --release
 | --- | --- |
 | MacBook | ANSI 배열 77키, F1~F12와 역 T자 방향키 포함. Touch ID 제외 |
 | WASD | W·A·S·D, 왼쪽 Shift·Control, Space |
+| WASD + Mouse | WASD 7키와 좌·우 클릭, KPS·CPS 표시 |
 | 4 Keys | D·F / J·K |
 | 7 Keys | S·D·F / Space / J·K·L |
 | Empty | 직접 등록용 빈 배치 |
@@ -43,7 +44,13 @@ cargo run --release
 4. **Done**으로 저장 후 보기 전환. **Cancel**로 이전 구성 복원. 등록된 키가 없으면 편집 화면 유지.
 5. 다시 설정하려면 ⌘Tab으로 앱을 활성화한 뒤 Apple 로고 옆 **rskeyviewer → Edit layout** 선택. 다른 앱 사용 중에는 오른쪽 **RS Keys → Edit layout**으로 바로 편집 가능. **Done** 또는 **Cancel**로 보기 복귀 시 기존 오버레이의 왼쪽 위 위치 유지.
 
-배치와 옵션은 `~/Library/Application Support/rskeyviewer/settings.json`에 저장. 편집 중에는 집계를 멈추고 KPS 초기화.
+배치와 옵션은 `~/Library/Application Support/rskeyviewer/settings.json`에 저장. 편집 중에는 집계를 멈추고 KPS·CPS 초기화.
+
+## 마우스 클릭 표시
+
+- **Edit layout → Mouse**에서 원하는 버튼 선택 후 **Done**. 좌·우·가운데 클릭과 보조 버튼 2개 지원. 버튼을 모두 해제하면 마우스 이벤트 구독 중단.
+- **Show CPS**로 최근 1초 클릭 수 표시. **Click thru**는 오버레이 아래 창으로 클릭을 전달하며 집계와 독립적으로 동작.
+- **Statistics & history → Mouse**에서 클릭 합계, 초별 그래프와 버튼별 빈도 확인. [마우스 기능 명세](docs/MOUSE.md) 참조.
 
 ## 프리셋과 외형
 

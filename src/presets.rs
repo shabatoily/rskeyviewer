@@ -97,12 +97,15 @@ impl Style {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Presets {
+    #[serde(default)]
+    pub builtins_installed: bool,
     pub active: String,
     pub layouts: BTreeMap<String, Layout>,
 }
 impl Default for Presets {
     fn default() -> Self {
         Self {
+            builtins_installed: false,
             active: "Default".into(),
             layouts: BTreeMap::from([("Default".into(), Layout::default())]),
         }
@@ -139,14 +142,12 @@ impl Presets {
         if let Some(name) = self.layouts.keys().next() {
             self.active = name.clone()
         } else {
-            *self = Self::default()
+            self.active = "Default".into();
+            self.update(Layout::default())
         }
     }
     pub fn load(path: &Path) -> io::Result<Self> {
-        let bytes = match fs::read(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            other => other?,
-        };
+        let bytes = fs::read(path)?;
         // 이전 단일 배치 파일은 첫 저장 전까지 그대로 유지
         let value: serde_json::Value = serde_json::from_slice(&bytes)?;
         let mut out: Self = if value.get("layouts").is_some() {

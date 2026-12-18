@@ -22,7 +22,7 @@ impl Tile {
         let snap = |n: i32| if grid { (n + 4).div_euclid(8) * 8 } else { n };
         if resize {
             self.w = snap(self.w + dx).clamp(40, WIDTH - self.x);
-            self.h = snap(self.h + dy).clamp(48, HEIGHT - self.y);
+            self.h = snap(self.h + dy).clamp(24, HEIGHT - self.y);
         } else {
             self.x = snap(self.x + dx).clamp(0, WIDTH - self.w);
             self.y = snap(self.y + dy).clamp(0, HEIGHT - self.h);
@@ -88,7 +88,7 @@ impl Layout {
             if t.code >= 128
                 || layout.tiles[..i].iter().any(|a| a.code == t.code)
                 || !(40..=WIDTH).contains(&t.w)
-                || !(48..=HEIGHT).contains(&t.h)
+                || !(24..=HEIGHT).contains(&t.h)
                 || !(0..=WIDTH - t.w).contains(&t.x)
                 || !(0..=HEIGHT - t.h).contains(&t.y)
             {
@@ -115,7 +115,7 @@ mod tests {
         assert_eq!(l.tiles[1].x, 0);
         l.tiles[0].drag(999, -200, true, false);
         assert_eq!(l.tiles[0].w, WIDTH - 72);
-        assert_eq!(l.tiles[0].h, 48);
+        assert_eq!(l.tiles[0].h, 24);
     }
     #[test]
     fn restore_and_validate() {

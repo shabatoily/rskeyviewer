@@ -8,25 +8,26 @@ macOS 구현 · Windows 예정 · [기능 명세](./FEATURES.md) · [기술 아�
 
 | 화면 | 진입 | 나가기 | 집계 상태 |
 | --- | --- | --- | --- |
-| 편집 | 빈 프리셋으로 시작하거나 **Edit layout** 선택 | **Done** 또는 **Cancel**. 키가 없으면 편집 유지 | 집계와 세션 시간 정지 |
+| 편집 | 첫 실행, 빈 프리셋 또는 **Edit layout** 선택 | **Done** 또는 **Cancel**. 키가 없으면 편집 유지 | 집계와 세션 시간 정지 |
 | 보기 | 등록 키가 있는 배치로 편집 종료 또는 재실행 | 메뉴 막대에서 다른 작업 선택 | 감지 가능하면 집계. 수동 종료 상태 제외 |
 | 통계 | **Statistics & history** | 창 닫기 | 진행 중인 세션은 계속 집계 |
 | 기록 상세 | 통계 창의 저장 목록에서 선택 | **Current session** | 과거 기록은 고정 |
 
-macOS 메뉴 막대 **RS Keys**에서 **Edit layout**, **Switch preset…**, **Statistics & history**, **Retry input monitoring**, **Quit** 제공. 클릭 통과 중에도 **Edit layout**으로 복귀 가능.
+앱 활성화 시 Apple 로고 옆 **rskeyviewer** 메뉴와 오른쪽 **RS Keys** 상태 메뉴에서 동일하게 **Edit layout**, **Switch preset…**, **Statistics & history**, **Retry input monitoring**, **Quit** 제공. 클릭 통과 중에도 **Edit layout**으로 복귀 가능.
 
 ## 2. 편집 화면
 
-창 제목에 현재 프리셋 이름 표시. 아래는 기본 프리셋에 네 키를 배치하고 J를 선택한 예시.
+창 제목에 현재 프리셋 이름 표시. 왼쪽은 840×560 키 배치 캔버스, 오른쪽은 설정 패널. 캔버스 위에 편집 안내와 **Hold to preview** 표시. 연속 등록 중에는 미리보기 자리에 **Undo batch** 표시.
 
-```text
-rskeyviewer · Default
-[Add keys] [Remove] [Grid] [Counts] [KPS] [On top] [Clear BG] [Click thru] [Cancel] [Done]
-[Switch…] [New] [Duplicate] [Rename] [Delete] [All keys…] [Selected…] [Use common]
-편집 안내 또는 오류 메시지                                             [Hold to preview]
-────────────────────────────────────────────────────────────────────────────────────────
-    [ D ] [ F ]                 [ J ◢] [ K ]
-```
+| 설정 그룹 | 조작 |
+| --- | --- |
+| Keys & layout | Add keys / Finish, Remove, Grid |
+| Counters | Counts, KPS |
+| Overlay | On top, Clear BG, Click thru |
+| Appearance | All keys…, Selected…, Use common |
+| Presets | Switch…, New, Duplicate, Rename, Delete |
+
+켜짐·꺼짐 설정은 체크박스로 표시. **Cancel**과 **Done**은 설정 패널 하단에 고정. 보기 모드에서는 설정 패널과 편집 안내를 숨김.
 
 ### 연속 등록
 
@@ -37,7 +38,7 @@ rskeyviewer · Default
 
 ### 배치와 외형
 
-- 840×560 캔버스에서 키를 드래그해 이동하고 오른쪽 아래 모서리를 드래그해 크기 조절. 최소 크기 40×48. 겹친 영역은 마지막에 그린 키 선택. 빈 곳을 클릭하면 선택 해제.
+- 840×560 캔버스에서 키를 드래그해 이동하고 오른쪽 아래 모서리를 드래그해 크기 조절. 최소 크기 40×24. 겹친 영역은 마지막에 그린 키 선택. 빈 곳을 클릭하면 선택 해제.
 - **Remove**로 선택 키 삭제. **Grid**는 이동과 크기 조절에 8단위 맞춤 적용. 전환만으로 기존 배치는 바뀌지 않음.
 - **Counts**와 **KPS**는 각각 숫자 표시만 전환. **On top**, **Clear BG**, **Click thru**는 보기 화면에서만 적용.
 - **All keys…** 또는 **Selected…**로 외형 대화상자 열기. **Normal / Pressed**별 배경·문자·테두리 색과 두께 설정. **Key font / Count font**에서 글꼴과 크기 조절. **Release fade (ms)**의 0은 효과 끔.
@@ -46,6 +47,7 @@ rskeyviewer · Default
 
 ### 프리셋
 
+- 처음에는 MacBook 배열을 편집 상태로 표시. 첫 화면에서 **Cancel**은 기본 배치로 되돌리고 **Done**으로 집계 시작.
 - **Switch…**로 전환. **New**, **Duplicate**, **Rename**, **Delete**로 생성·복제·이름 변경·삭제.
 - 미저장 변경이 있는 상태에서 프리셋 작업 또는 종료 요청 시 **Save / Discard / Keep editing** 제공.
 - 전환 시 입력이 있는 기존 세션 저장. 실패 시 기존 기록 복원. 이름만 변경하면 집계 유지.
@@ -62,7 +64,7 @@ rskeyviewer · Default
 ```
 
 - F와 J 동시 강조 예시. 테두리는 안쪽으로 그려 키 위치 유지. 한 프레임 안에 눌렀다 떼도 첫 강조 프레임 보존.
-- 키별 횟수는 타일 안쪽 하단, KPS는 배치 오른쪽 아래에 표시. 숫자가 길어지면 글꼴 크기를 줄여 맞춤.
+- 키별 횟수는 타일 안쪽 하단(높이 40 미만은 라벨 오른쪽), KPS는 배치 오른쪽 아래에 표시. 숫자가 길어지면 글꼴 크기를 줄여 맞춤.
 - 클릭 통과가 꺼져 있을 때 배경을 드래그해 창 이동. 편집 진입 시 항상 위·배경 투명·클릭 통과 해제.
 - 시작 시 입력 모니터링 권한이 없으면 권한 허용 후 재실행 필요. 실행 중 감지 중단 시 **Paused** 표시. 메뉴 막대 **RS Paused → Retry input monitoring**으로 복구 시도. 누적 횟수 유지.
 
@@ -85,9 +87,10 @@ rskeyviewer · Default
 
 | 조작 | 기대 결과 |
 | --- | --- |
-| D, F, D, J, K 연속 등록 후 완료 | 키 4개 표시, 등록 입력 집계 0회 |
+| 첫 실행 후 Cancel | MacBook 77키 배치 복원, 편집과 집계 정지 상태 유지 |
+| Empty에서 D, F, D, J, K 연속 등록 후 완료 | 키 4개 표시, 등록 입력 집계 0회 |
 | 두 키 동시 입력 후 한 키만 해제 | 남은 한 키만 강조, 전체 2회 유지 |
-| 클릭 통과 상태에서 메뉴 막대에서 편집 후 취소 | 이전 배치와 클릭 통과 복원, 편집 시간 제외 |
+| 클릭 통과 상태에서 두 메뉴의 Edit layout으로 각각 편집 후 취소 | 이전 배치와 오버레이 위치, 클릭 통과 복원, 편집 시간 제외 |
 | 프리셋 전환 후 앱 재실행 | 마지막 구성 복원, 이전 세션은 기록에서 조회 가능 |
 | 통계 예시에서 00:10–00:12 선택 | 12회 중 F 6회로 50%, 전체 요약 102회 유지 |
 | 감지 중단 후 누른 채로 복구 | 강조 잔상과 중복 집계 없음 |

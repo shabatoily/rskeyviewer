@@ -54,3 +54,14 @@ python3 benchmark/scripts/measure.py
 2. 폴더의 `README.md`에 기준 커밋, 미커밋 변경 여부, 기기·OS·도구 버전, 입력 시나리오, 반복 횟수, 측정 구간과 한계 기록.
 3. 측정 데이터와 실행별 수치를 함께 보관. 합성 입력과 실제 게임 결과 구분. 측정하지 않은 값은 ‘미측정’으로 기재.
 4. 위 표 맨 위에 요약 추가. 이전 기록은 유지하고 측정 방식이 달라졌으면 차이 명시.
+
+## 키보드·마우스 혼합 입력 확인
+
+```sh
+cargo build --release --features latency-check
+target/release/rskeyviewer --check-latency mouse --quick
+```
+
+- WASD + Mouse 편집 버튼 선택·삭제·취소 확인 후 W·A·LMB·RMB 순환 입력. 중복 누름을 제외하고 각 10회 집계.
+- 2초 유휴 구간의 추가 렌더링 횟수 확인. 입력 종료 후 KPS·CPS 0, 갱신 예약 해제 검증.
+- 앱 내부 콜백에만 합성 이벤트 전달. 실제 전역 이벤트 수신, 클릭 통과, 게임 부하 측정은 별도 검증.

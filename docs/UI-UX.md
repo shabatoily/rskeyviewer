@@ -17,13 +17,14 @@ macOS 구현 · Windows 예정 · [기능 명세](./FEATURES.md) · [기술 아�
 
 ## 2. 편집 화면
 
-추가 예정인 [Mouse 설정 그룹과 프리셋](./MOUSE.md#2-편집-화면과-프리셋)은 별도 명세 참조.
+[Mouse 설정 그룹과 프리셋](./MOUSE.md#2-편집-화면과-프리셋)은 별도 명세 참조.
 
 창 제목에 현재 프리셋 이름 표시. 왼쪽은 840×560 키 배치 캔버스, 오른쪽은 설정 패널. 캔버스 위에 편집 안내와 **Hold to preview** 표시. 연속 등록 중에는 미리보기 자리에 **Undo batch** 표시.
 
 | 설정 그룹 | 조작 |
 | --- | --- |
 | Keys & layout | Add keys / Finish, Remove, Grid |
+| Mouse | Left, Right, Middle, Button 4, Button 5, Show CPS |
 | Counters | Counts, KPS |
 | Overlay | On top, Clear BG, Click thru |
 | Appearance | All keys…, Selected…, Use common |

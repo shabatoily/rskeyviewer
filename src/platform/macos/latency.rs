@@ -30,21 +30,52 @@ pub(super) fn run(mtm: MainThreadMarker) -> Result<(), &'static str> {
     let rate = match mode.as_str() {
         "" | "macbook" => None,
         "heavy" => Some(100),
-        "normal" | "four" => Some(10),
+        "normal" | "four" | "mouse" => Some(10),
         _ => return Err("Unknown benchmark scenario"),
     };
     if !mode.is_empty() {
         builtins::install(&mut presets);
-        presets.active = if mode == "four" { "4 Keys" } else { "MacBook" }.into();
+        presets.active = match mode.as_str() {
+            "mouse" => "WASD + Mouse",
+            "four" => "4 Keys",
+            _ => "MacBook",
+        }
+        .into();
         assert_eq!(
             presets.current().tiles.len(),
-            if mode == "four" { 4 } else { 77 }
+            match mode.as_str() {
+                "mouse" => 9,
+                "four" => 4,
+                _ => 77,
+            }
         );
     }
     let mut layout = Layout::default();
+    let codes = if mode == "mouse" {
+        [13, 0, MOUSE, MOUSE + 1]
+    } else {
+        [2, 3, 38, 40]
+    };
     let mut events = Vec::new();
     for down in [true, false] {
-        for code in [2, 3, 38, 40] {
+        for code in codes {
+            if code >= MOUSE {
+                let kind = match (code == MOUSE, down) {
+                    (true, true) => CGEventType::LeftMouseDown,
+                    (true, false) => CGEventType::LeftMouseUp,
+                    (false, true) => CGEventType::RightMouseDown,
+                    (false, false) => CGEventType::RightMouseUp,
+                };
+                let event = CGEvent::new_mouse_event(
+                    None,
+                    kind,
+                    NSPoint::new(0., 0.),
+                    CGMouseButton((code - MOUSE).into()),
+                )
+                .ok_or("Cannot create mouse event")?;
+                events.push((kind, event));
+                continue;
+            }
             if down && mode.is_empty() {
                 layout.add(code)?;
             }
@@ -62,12 +93,43 @@ pub(super) fn run(mtm: MainThreadMarker) -> Result<(), &'static str> {
         presets.update(layout);
     }
     Viewer::install(mtm, None, PathBuf::new(), presets)?;
+    if mode == "mouse" {
+        with_view(|v| {
+            let original = v.state.borrow().layout.clone();
+            v.state.borrow_mut().editor = Some(Editor {
+                original: original.clone(),
+                ..Default::default()
+            });
+            v.configure();
+            // 메인 스레드에서 살아 있는 캔버스를 대상으로 편집 버튼 액션 호출
+            let click = |i: usize| unsafe { v.buttons[i].performClick(None) };
+            // 좌우 버튼 해제, 보조 버튼 등록, 선택 삭제 후 취소 복원 확인
+            for i in [19, 20] {
+                click(i);
+            }
+            assert!(!v.buttons[24].isEnabled());
+            for i in [21, 22, 23] {
+                click(i);
+            }
+            assert!(v.buttons[24].isEnabled());
+            click(1);
+            assert_eq!(v.buttons[23].state(), 0);
+            click(8);
+            assert_eq!(v.state.borrow().layout, original);
+            assert!(v.mouse_tap.borrow().is_none());
+        });
+    }
     if let Some(rate) = rate {
-        return measure_load(&app, rate, quick, move |index| {
+        return measure_load(&app, rate, quick, codes, move |index| {
             let (kind, event) = &events[index];
             // 합성 이벤트는 앱 내부 콜백에만 전달하며 시스템 입력 큐에는 게시하지 않음
             unsafe {
-                on_event(
+                let callback = if codes[index % 4] >= MOUSE {
+                    mouse::on_mouse
+                } else {
+                    on_event
+                };
+                callback(
                     std::ptr::null_mut(),
                     *kind,
                     NonNull::from(&**event),
@@ -158,6 +220,7 @@ fn measure_load(
     app: &NSApplication,
     rate: usize,
     quick: bool,
+    codes: [u16; 4],
     send: impl Fn(usize) + 'static,
 ) -> Result<(), &'static str> {
     let idle_secs = if quick {
@@ -207,6 +270,14 @@ fn measure_load(
                     s.kps.count()
                 );
                 assert_eq!(s.session.record.total(), (i + 1) as u64);
+                if s.layout.has_mouse() {
+                    assert!(v.displayed_cps.get() > 0);
+                    println!(
+                        "MOUSE clicks={} cps={}",
+                        s.session.record.counts(true).total(),
+                        s.cps.count()
+                    );
+                }
                 assert!(!v.kps_view.isHidden() && v.displayed_kps.get() > 0);
             }
             if i + 1 == phase_len * 2 {
@@ -217,9 +288,11 @@ fn measure_load(
                 let end = RcBlock::new(move |_: NonNull<NSTimer>| {
                     with_view(|v| {
                         let s = v.state.borrow();
-                        let counts = [2, 3, 38, 40].map(|code| s.session.record.count(code));
+                        let counts = codes.map(|code| s.session.record.count(code));
                         assert_eq!(counts, [(phase_len / 2) as u64; 4]);
                         assert_eq!(s.kps.count(), 0);
+                        assert_eq!(s.cps.count(), 0);
+                        assert_eq!(v.displayed_cps.get(), 0);
                         assert_eq!(v.displayed_kps.get(), 0);
                         assert!(
                             v.timer.borrow().is_none()

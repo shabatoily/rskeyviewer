@@ -6,12 +6,13 @@ const PANEL_X: i32 = WIDTH + 24;
 const PANEL_WIDTH: i32 = 288;
 const EDIT_WIDTH: i32 = PANEL_X + PANEL_WIDTH + 12;
 const EDIT_HEIGHT: i32 = HEIGHT + BAR + 12;
-const SECTIONS: [(&str, i32, i32); 5] = [
-    ("Keys & layout", 12, 78),
-    ("Counters", 98, 78),
-    ("Overlay", 184, 104),
-    ("Appearance", 296, 104),
-    ("Presets", 408, 144),
+const SECTIONS: [(&str, i32, i32); 6] = [
+    ("Keys & layout", 8, 62),
+    ("Mouse", 76, 108),
+    ("Counters", 190, 58),
+    ("Overlay", 254, 84),
+    ("Appearance", 344, 84),
+    ("Presets", 434, 124),
 ];
 pub(super) fn rect(x: i32, y: i32, w: i32, h: i32) -> NSRect {
     NSRect::new(NSPoint::new(x as _, y as _), NSSize::new(w as _, h as _))
@@ -36,6 +37,7 @@ define_class!(
         #[unsafe(method(retryMonitoring:))]
         fn retry(&self,_:&AnyObject){
             with_view(|v|{
+                v.update_mouse();
                 if !v.monitoring_ready() || !v.state.borrow().monitoring {
                     v.pause_monitoring(false);
                     v.recover_monitoring();
@@ -123,7 +125,7 @@ impl Canvas {
             if e.batch.is_none() {
                 return;
             }
-            if labels::name(code).is_empty() {
+            if code >= MOUSE || labels::name(code).is_empty() {
                 e.message = "Unsupported key".into()
             } else {
                 match layout.add(code) {
@@ -141,9 +143,10 @@ impl Canvas {
         })
     }
 }
-fn editor_buttons() -> [(&'static str, NSRect); 19] {
+fn editor_buttons() -> [(&'static str, NSRect); 25] {
     let [
         (_, keys, _),
+        (_, mouse, _),
         (_, counters, _),
         (_, overlay, _),
         (_, style, _),
@@ -152,25 +155,31 @@ fn editor_buttons() -> [(&'static str, NSRect); 19] {
     let panel = |x, y, w| rect(PANEL_X + x, y, w, 32);
     // 배열 인덱스는 기존 action 태그와 일치해야 함
     [
-        ("Add keys", panel(8, keys + 34, 102)),
-        ("Remove", panel(110, keys + 34, 94)),
-        ("Grid", panel(216, keys + 34, 68)),
-        ("Counts", panel(18, counters + 34, 124)),
-        ("KPS", panel(154, counters + 34, 120)),
-        ("On top", panel(18, overlay + 31, 124)),
-        ("Clear BG", panel(154, overlay + 31, 120)),
-        ("Click thru", panel(18, overlay + 61, 124)),
+        ("Add keys", panel(8, keys + 26, 102)),
+        ("Remove", panel(110, keys + 26, 94)),
+        ("Grid", panel(216, keys + 26, 68)),
+        ("Counts", panel(18, counters + 24, 124)),
+        ("KPS", panel(154, counters + 24, 120)),
+        ("On top", panel(18, overlay + 23, 124)),
+        ("Clear BG", panel(154, overlay + 23, 120)),
+        ("Click thru", panel(18, overlay + 49, 124)),
         ("Cancel", panel(8, EDIT_HEIGHT - 56, 136)),
         ("Done", panel(144, EDIT_HEIGHT - 56, 136)),
         ("Undo batch", rect(718, BAR - 40, 134, 32)),
-        ("Switch…", panel(8, presets + 32, 272)),
-        ("New", panel(8, presets + 66, 136)),
-        ("Duplicate", panel(144, presets + 66, 136)),
-        ("Rename", panel(8, presets + 100, 136)),
-        ("Delete", panel(144, presets + 100, 136)),
-        ("All keys…", panel(8, style + 30, 136)),
-        ("Selected…", panel(144, style + 30, 136)),
-        ("Use common", panel(8, style + 64, 272)),
+        ("Switch…", panel(8, presets + 24, 272)),
+        ("New", panel(8, presets + 56, 136)),
+        ("Duplicate", panel(144, presets + 56, 136)),
+        ("Rename", panel(8, presets + 88, 136)),
+        ("Delete", panel(144, presets + 88, 136)),
+        ("All keys…", panel(8, style + 22, 136)),
+        ("Selected…", panel(144, style + 22, 136)),
+        ("Use common", panel(8, style + 50, 272)),
+        ("Left", panel(18, mouse + 22, 124)),
+        ("Right", panel(154, mouse + 22, 120)),
+        ("Middle", panel(18, mouse + 48, 124)),
+        ("Button 4", panel(154, mouse + 48, 120)),
+        ("Button 5", panel(18, mouse + 74, 124)),
+        ("Show CPS", panel(154, mouse + 74, 124)),
     ]
 }
 
@@ -208,7 +217,7 @@ pub(super) fn create(mtm: MainThreadMarker) -> Result<Controls, &'static str> {
             )
         };
         button.setTag(i as _);
-        if (2..=7).contains(&i) {
+        if (2..=7).contains(&i) || i >= 19 {
             button.setButtonType(NSButtonType::Switch)
         }
         button.setFrame(frame);
@@ -255,6 +264,7 @@ impl Viewer {
                 ..Default::default()
             });
             s.kps = Kps::default();
+            s.cps = Kps::default();
             s.session.pause(self.start.elapsed());
         }
         drop(s);
@@ -266,10 +276,10 @@ impl Viewer {
         self.window.makeFirstResponder(Some(&self.canvas));
     }
     fn action(&self, tag: isize) {
-        if tag >= 16 {
+        if (16..=18).contains(&tag) {
             return self.style(tag);
         }
-        if tag >= 11 {
+        if (11..=15).contains(&tag) {
             return self.preset(tag);
         }
         let mut s = self.state.borrow_mut();
@@ -295,6 +305,19 @@ impl Viewer {
                     layout.tiles.remove(i);
                 }
             }
+            19..=23 => {
+                let code = MOUSE + (tag - 19) as u16;
+                if let Some(i) = layout.tiles.iter().position(|t| t.code == code) {
+                    layout.tiles.remove(i);
+                    e.selected = None;
+                } else {
+                    match layout.add(code) {
+                        Ok(i) => e.selected = Some(i),
+                        Err(msg) => e.message = msg.into(),
+                    }
+                }
+            }
+            24 => layout.cps = !layout.cps,
             2 => layout.grid = !layout.grid,
             3 => layout.counts = !layout.counts,
             4 => layout.kps = !layout.kps,
@@ -338,6 +361,7 @@ impl Viewer {
         self.history.refresh_live();
     }
     pub(super) fn configure(&self) {
+        self.update_mouse();
         self.kps_at.set(None);
         self.pending.borrow_mut().clear();
         self.schedule();
@@ -345,18 +369,31 @@ impl Viewer {
         let edit = s.editor.is_some();
         let batch = s.editor.as_ref().is_some_and(|e| e.batch.is_some());
         let l = &s.layout;
+        let rate_width = if l.show_cps() && l.kps { 176 } else { 88 };
         let mut w = EDIT_WIDTH;
         let mut h = EDIT_HEIGHT;
         if !edit {
-            w = l.tiles.iter().map(|t| t.x + t.w).max().unwrap_or(0).max(88) + 24;
+            w = l
+                .tiles
+                .iter()
+                .map(|t| t.x + t.w)
+                .max()
+                .unwrap_or(0)
+                .max(rate_width)
+                + 24;
             h = l.tiles.iter().map(|t| t.y + t.h).max().unwrap_or(0)
                 + 24
-                + if l.kps { 28 } else { 0 };
+                + if l.kps || l.show_cps() { 28 } else { 0 };
         }
         for (i, b) in self.buttons.iter().enumerate() {
             b.setHidden(!edit || i == 10 && !batch);
             b.setEnabled(!batch || (i != 1 && i <= 10));
         }
+        for (i, b) in self.buttons[19..24].iter().enumerate() {
+            b.setState(l.tiles.iter().any(|t| t.code == MOUSE + i as u16) as _);
+        }
+        self.buttons[24].setEnabled(!batch && l.has_mouse());
+        self.buttons[24].setState(l.show_cps() as _);
         self.buttons[0].setTitle(if batch {
             ns_string!("Finish")
         } else {
@@ -383,7 +420,7 @@ impl Viewer {
                 frame.origin.y + frame.size.height,
             )));
         }
-        let show_kps = s.monitoring && !edit && l.kps;
+        let show_kps = s.monitoring && !edit && (l.kps || l.show_cps());
         let clear = l.clear && !edit;
         let pass = l.passthrough && !edit;
         let top = l.top && !edit;
@@ -409,8 +446,10 @@ impl Viewer {
             NSWindowStyleMask::Borderless
         });
         self.window.setContentSize(NSSize::new(w as _, h as _));
-        self.kps_view.setFrame(rect(w - 100, h - 34, 88, 24));
+        self.kps_view
+            .setFrame(rect(w - rate_width - 12, h - 34, rate_width, 24));
         self.kps_view.setHidden(!show_kps);
+        self.kps_view.setNeedsDisplay(true);
         if edit {
             self.window.makeFirstResponder(Some(&self.canvas));
         } else if let Some(point) = self.overlay_top_left.take() {
@@ -546,7 +585,9 @@ define_class!(
             with_view(|v| {
                 let area = self.bounds();
                 fill(area, &NSColor::darkGrayColor(), 6.);
-                text(&format!("{} KPS", v.displayed_kps.get()), area, 13., &NSColor::whiteColor());
+                let l=&v.state.borrow().layout;
+                if l.kps {text(&format!("{} KPS",v.displayed_kps.get()),rect(0,0,88,24),13.,&NSColor::whiteColor());}
+                if l.show_cps(){text(&format!("{} CPS",v.displayed_cps.get()),rect(if l.kps{88}else{0},0,88,24),13.,&NSColor::whiteColor());}
             })
         }
     }
@@ -564,7 +605,8 @@ impl KpsView {
 }
 impl Viewer {
     pub(super) fn refresh_kps(&self, s: &mut State, now: Duration) {
-        let show = s.monitoring && s.editor.is_none() && s.layout.kps;
+        let cps = s.layout.show_cps();
+        let show = s.monitoring && s.editor.is_none() && (s.layout.kps || cps);
         if self.kps_view.isHidden() == show {
             self.kps_view.setHidden(!show);
         }
@@ -572,8 +614,18 @@ impl Viewer {
             self.kps_at.set(None);
             return;
         }
-        self.kps_at.set(s.kps.expire(now).map(|delay| now + delay));
-        if self.displayed_kps.replace(s.kps.count()) != s.kps.count() {
+        let key = if s.layout.kps {
+            s.kps.expire(now)
+        } else {
+            None
+        };
+        let mouse = if cps { s.cps.expire(now) } else { None };
+        self.kps_at
+            .set(key.into_iter().chain(mouse).min().map(|delay| now + delay));
+        if cps && self.displayed_cps.replace(s.cps.count()) != s.cps.count() {
+            self.kps_view.setNeedsDisplay(true);
+        }
+        if s.layout.kps && self.displayed_kps.replace(s.kps.count()) != s.kps.count() {
             self.kps_view.setNeedsDisplay(true);
         }
     }
@@ -616,7 +668,7 @@ impl Viewer {
                 );
                 text(
                     title,
-                    rect(PANEL_X, top + 6, PANEL_WIDTH, 24),
+                    rect(PANEL_X, top + 2, PANEL_WIDTH, 24),
                     13.,
                     &NSColor::labelColor(),
                 );

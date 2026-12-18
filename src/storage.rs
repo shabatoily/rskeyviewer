@@ -89,7 +89,10 @@ mod tests {
         let valid = serde_json::to_value(&session.record).unwrap();
         fs::write(&path, serde_json::to_vec(&valid).unwrap()).unwrap();
         assert_eq!(
-            read(&path).unwrap().peak(Duration::from_secs(5)),
+            read(&path)
+                .unwrap()
+                .counts(false)
+                .peak(Duration::from_secs(5)),
             Some((0, 2))
         );
         for (field, value) in [
@@ -125,7 +128,7 @@ mod tests {
         fs::remove_dir(p.with_extension("tmp")).unwrap();
         assert_eq!(save(&dir, &s.record).unwrap(), p);
         assert_eq!(list(&dir).unwrap(), std::slice::from_ref(&p));
-        assert_eq!(read(&p).unwrap().frequency(0, 1), [(3, 1)]);
+        assert_eq!(read(&p).unwrap().counts(false).frequency(0, 1), [(3, 1)]);
         fs::remove_file(p).unwrap();
         fs::remove_dir(dir).unwrap();
     }

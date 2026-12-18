@@ -2,6 +2,10 @@ use crate::presets::Style;
 use serde::{Deserialize, Serialize};
 use std::io;
 
+// macOS 가상 키 코드 0~127 뒤의 다섯 슬롯은 마우스 전용
+pub const MOUSE: u16 = 128;
+pub const INPUTS: usize = MOUSE as usize + 5;
+
 pub const WIDTH: i32 = 840;
 pub const HEIGHT: i32 = 560;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -40,6 +44,8 @@ pub struct Layout {
     pub passthrough: bool,
     pub counts: bool,
     pub kps: bool,
+    #[serde(default)]
+    pub cps: bool,
 }
 impl Default for Layout {
     fn default() -> Self {
@@ -52,10 +58,17 @@ impl Default for Layout {
             passthrough: false,
             counts: true,
             kps: true,
+            cps: false,
         }
     }
 }
 impl Layout {
+    pub fn has_mouse(&self) -> bool {
+        self.tiles.iter().any(|t| t.code >= MOUSE)
+    }
+    pub fn show_cps(&self) -> bool {
+        self.cps && self.has_mouse()
+    }
     pub fn add(&mut self, code: u16) -> Result<usize, &'static str> {
         if self.tiles.iter().any(|t| t.code == code) {
             return Err("Already registered");
@@ -85,7 +98,7 @@ impl Layout {
     pub fn validate(&self) -> io::Result<()> {
         let layout = self;
         for (i, t) in layout.tiles.iter().enumerate() {
-            if t.code >= 128
+            if t.code as usize >= INPUTS
                 || layout.tiles[..i].iter().any(|a| a.code == t.code)
                 || !(40..=WIDTH).contains(&t.w)
                 || !(24..=HEIGHT).contains(&t.h)
@@ -127,7 +140,7 @@ mod tests {
         l.passthrough = true;
         fs::write(&p, serde_json::to_vec(&l).unwrap()).unwrap();
         assert_eq!(Presets::load(&p).unwrap().current(), &l);
-        l.tiles[0].code = 128;
+        l.tiles[0].code = INPUTS as u16;
         fs::write(&p, serde_json::to_vec(&l).unwrap()).unwrap();
         assert!(Presets::load(&p).is_err());
         fs::remove_file(p).unwrap();

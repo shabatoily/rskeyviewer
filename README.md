@@ -65,9 +65,9 @@ cargo run --release
 
 ## 검증
 
-[성능 측정 이력](./benchmark/README.md) · [부분 렌더링 및 텍스트 캐싱 적용 후 재측정](./benchmark/2026-12-18-macos-03/README.md)
+[벤치마크 실행 방법](./benchmark/README.md#macos-벤치마크-실행) · [성능 측정 이력](./benchmark/README.md) · [부분 렌더링 및 텍스트 캐싱 적용 후 재측정](./benchmark/2026-12-18-macos-03/README.md)
 
-[MacBook 77키 표시 측정](benchmark/2026-12-18-macos-04/README.md)에서 10 KPS 평균 CPU 5.69% / 14.16%, 동일 빌드의 4 Keys는 3.19% / 8.53% (페이드 끔 / 150ms, 단일 코어 기준). M4 Pro · macOS 15.7.4 · Release에서 D·F·J·K 합성 입력 사용. 실제 게임 부하와 장시간 메모리 변화는 미측정.
+[KPS 분리 후 MacBook 77키 표시 측정](benchmark/2026-12-18-macos-05/README.md)에서 10 KPS 평균 CPU 4.75% / 12.65%, 동일 빌드의 4 Keys는 2.90% / 8.37% (페이드 0ms / 150ms, 단일 코어 기준). M4 Pro · macOS 15.7.4 · Release에서 D·F·J·K 합성 입력 사용. 실제 게임 부하와 장시간 메모리 변화는 미측정.
 
 ```sh
 cargo fmt --check
@@ -81,4 +81,4 @@ cargo run --release --features latency-check -- --check-latency
 
 - 기록 조회 중 상태 처리와 macOS 콜백 처리 각각 p99 100µs 초과 시 실패.
 - 마지막 명령은 macOS 그래픽 세션에서 임시 창 사용. 입력 감시와 시스템 이벤트 전송 없이 4키 합성 이벤트를 콜백에 직접 전달. 설정과 기록 파일 접근 없음.
-- 해제 효과 0ms·150ms 설정에서 각각 8,000건 측정. 콜백부터 화면 갱신 요청까지와 AppKit 그리기 작업을 별도 집계. 그리기 시간은 참고값이며 실제 모니터 표시 지연 및 해제 애니메이션 전체 재생 시간은 측정 범위에서 제외.
+- 해제 효과 0ms·150ms 설정에서 각각 8,000건 측정. 입력 콜백 진입부터 화면 갱신 요청까지의 지연과 AppKit 렌더링 시간을 별도 집계. 렌더링 시간은 참고값이며 실제 모니터 표시 지연 및 해제 애니메이션 전체 재생 시간은 측정 범위에서 제외.

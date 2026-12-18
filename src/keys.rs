@@ -39,7 +39,7 @@ impl Key {
         match self.remaining(now) {
             None => (1., None),
             Some(delay) if !delay.is_zero() => (1., Some(delay)),
-            // 그리기가 지연돼도 첫 강조 프레임은 생략하지 않음
+            // 렌더링이 지연돼도 첫 강조 프레임은 생략하지 않음
             _ if self.pending_draw => (1., Some(Duration::from_millis(16))),
             _ if fade > 0 && !self.visible_until.is_zero() => {
                 let duration = Duration::from_millis(fade.into());

@@ -20,7 +20,7 @@ pub(super) fn load(path: &Path) -> io::Result<(Presets, bool)> {
     Ok((presets, false))
 }
 
-fn install(presets: &mut Presets) {
+pub(super) fn install(presets: &mut Presets) {
     let mut wasd = Layout::default();
     row(&mut wasd, 182, 0, &[13]);
     row(&mut wasd, 0, 64, &[56, 0, 1, 2]);

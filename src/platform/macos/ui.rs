@@ -1,6 +1,6 @@
 use super::*;
 use crate::layout::{HEIGHT, WIDTH};
-use objc2::{runtime::AnyObject, sel};
+use objc2::{AnyThread, runtime::AnyObject, sel};
 const BAR: i32 = 56;
 const PANEL_X: i32 = WIDTH + 24;
 const PANEL_WIDTH: i32 = 288;
@@ -26,7 +26,7 @@ define_class!(
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts(&self)->bool{true}
         #[unsafe(method(drawRect:))]
-        fn draw(&self,_:NSRect){with_view(|v|v.draw())}
+        fn draw(&self,dirty:NSRect){with_view(|v|v.draw(dirty))}
         #[unsafe(method(editLayout:))]
         fn edit_layout(&self,_:&AnyObject){with_view(Viewer::edit)}
         #[unsafe(method(switchPreset:))]
@@ -338,6 +338,7 @@ impl Viewer {
         self.history.refresh_live();
     }
     pub(super) fn configure(&self) {
+        self.kps_at.set(None);
         self.pending.borrow_mut().clear();
         self.schedule();
         let s = self.state.borrow();
@@ -382,6 +383,7 @@ impl Viewer {
                 frame.origin.y + frame.size.height,
             )));
         }
+        let show_kps = s.monitoring && !edit && l.kps;
         let clear = l.clear && !edit;
         let pass = l.passthrough && !edit;
         let top = l.top && !edit;
@@ -407,6 +409,8 @@ impl Viewer {
             NSWindowStyleMask::Borderless
         });
         self.window.setContentSize(NSSize::new(w as _, h as _));
+        self.kps_view.setFrame(rect(w - 100, h - 34, 88, 24));
+        self.kps_view.setHidden(!show_kps);
         if edit {
             self.window.makeFirstResponder(Some(&self.canvas));
         } else if let Some(point) = self.overlay_top_left.take() {
@@ -416,17 +420,16 @@ impl Viewer {
     }
 }
 pub(super) fn text(value: &str, area: NSRect, size: f64, color: &NSColor) {
-    TextLayout::new(value, area, size, "System").draw(area, color)
+    TextLayout::new(value, area, size, "System", color).draw(area)
 }
 
 struct TextLayout {
-    string: Retained<NSString>,
-    font: Retained<NSFont>,
+    string: Retained<NSAttributedString>,
     dim: NSSize,
 }
 
 impl TextLayout {
-    fn new(value: &str, area: NSRect, size: f64, name: &str) -> Self {
+    fn new(value: &str, area: NSRect, size: f64, name: &str, color: &NSColor) -> Self {
         let string = NSString::from_str(value);
         let mut size = size.min(area.size.height * 0.8);
         loop {
@@ -436,33 +439,32 @@ impl TextLayout {
                 NSFont::fontWithName_size(&NSString::from_str(name), size)
             }
             .unwrap_or_else(|| NSFont::boldSystemFontOfSize(size));
-            let dim = unsafe {
+            let styled = unsafe {
                 let attrs = NSDictionary::<NSString, AnyObject>::from_slices(
-                    &[NSFontAttributeName],
-                    &[&font],
+                    &[NSFontAttributeName, NSForegroundColorAttributeName],
+                    &[&font, color],
                 );
-                string.sizeWithAttributes(Some(&attrs))
+                NSAttributedString::initWithString_attributes(
+                    NSAttributedString::alloc(),
+                    &string,
+                    Some(&attrs),
+                )
             };
+            let dim = styled.size();
             if dim.width <= area.size.width || size <= 6. {
-                return Self { string, font, dim };
+                return Self {
+                    string: styled,
+                    dim,
+                };
             }
             size = (size * area.size.width / dim.width).floor().max(6.);
         }
     }
-    fn draw(&self, area: NSRect, color: &NSColor) {
-        unsafe {
-            let attrs = NSDictionary::<NSString, AnyObject>::from_slices(
-                &[NSFontAttributeName, NSForegroundColorAttributeName],
-                &[&self.font, color],
-            );
-            self.string.drawAtPoint_withAttributes(
-                NSPoint::new(
-                    area.origin.x + (area.size.width - self.dim.width) * 0.5,
-                    area.origin.y + (area.size.height - self.dim.height) * 0.5,
-                ),
-                Some(&attrs),
-            );
-        }
+    fn draw(&self, area: NSRect) {
+        self.string.drawAtPoint(NSPoint::new(
+            area.origin.x + (area.size.width - self.dim.width) * 0.5,
+            area.origin.y + (area.size.height - self.dim.height) * 0.5,
+        ));
     }
 }
 
@@ -476,7 +478,8 @@ struct CachedText {
     content: Content,
     bounds: NSSize,
     size: f64,
-    name: String,
+    color: Retained<NSColor>,
+    name: &'static str,
     layout: TextLayout,
 }
 
@@ -484,26 +487,35 @@ struct CachedText {
 struct TextSlot(Option<CachedText>);
 
 impl TextSlot {
-    fn draw(&mut self, content: Content, area: NSRect, size: f64, color: &NSColor, name: &str) {
-        // 페이드 색상과 위치는 글자 크기에 영향을 주지 않음
+    fn draw(
+        &mut self,
+        content: Content,
+        area: NSRect,
+        size: f64,
+        color: &Retained<NSColor>,
+        name: &'static str,
+    ) {
+        // 위치만 바뀌면 기존 문자열과 속성을 그대로 사용
         if let Some(c) = &self.0
             && c.content == content
             && c.bounds == area.size
             && c.size == size
             && c.name == name
+            && c.color == *color
         {
-            return c.layout.draw(area, color);
+            return c.layout.draw(area);
         }
         let layout = match content {
-            Content::Label(code) => TextLayout::new(labels::name(code), area, size, name),
-            Content::Count(n) => TextLayout::new(&n.to_string(), area, size, name),
+            Content::Label(code) => TextLayout::new(labels::name(code), area, size, name, color),
+            Content::Count(n) => TextLayout::new(&n.to_string(), area, size, name, color),
         };
-        layout.draw(area, color);
+        layout.draw(area);
         self.0 = Some(CachedText {
             content,
             bounds: area.size,
             size,
-            name: name.into(),
+            color: color.clone(),
+            name,
             layout,
         });
     }
@@ -519,31 +531,72 @@ pub(super) fn fill(area: NSRect, color: &NSColor, r: f64) {
     color.setFill();
     NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(area, r, r).fill();
 }
-impl Viewer {
-    fn kps_rect(&self) -> NSRect {
-        let b = self.canvas.bounds().size;
-        rect(b.width as i32 - 100, b.height as i32 - 34, 88, 24)
+// 키와 멀리 떨어진 KPS를 같은 레이어에서 갱신하면 중간 타일까지 다시 렌더링할 수 있음
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    pub(super) struct KpsView;
+    impl KpsView {
+        #[unsafe(method(isFlipped))]
+        fn flipped(&self) -> bool { true }
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn movable(&self) -> bool { true }
+        #[unsafe(method(drawRect:))]
+        fn draw(&self, _: NSRect) {
+            with_view(|v| {
+                let area = self.bounds();
+                fill(area, &NSColor::darkGrayColor(), 6.);
+                text(&format!("{} KPS", v.displayed_kps.get()), area, 13., &NSColor::whiteColor());
+            })
+        }
     }
-    pub(super) fn invalidate_key(&self, code: u16, down: bool) {
+);
+impl KpsView {
+    pub(super) fn create(canvas: &Canvas) -> Retained<Self> {
+        // 별도 인스턴스 필드가 없는 NSView 서브클래스
+        let view: Retained<Self> =
+            unsafe { objc2::msg_send![Self::alloc(canvas.mtm()),initWithFrame:rect(0,0,88,24)] };
+        view.setHidden(true);
+        view.setWantsLayer(true);
+        canvas.addSubview(&view);
+        view
+    }
+}
+impl Viewer {
+    pub(super) fn refresh_kps(&self, s: &mut State, now: Duration) {
+        let show = s.monitoring && s.editor.is_none() && s.layout.kps;
+        if self.kps_view.isHidden() == show {
+            self.kps_view.setHidden(!show);
+        }
+        if !show {
+            self.kps_at.set(None);
+            return;
+        }
+        self.kps_at.set(s.kps.expire(now).map(|delay| now + delay));
+        if self.displayed_kps.replace(s.kps.count()) != s.kps.count() {
+            self.kps_view.setNeedsDisplay(true);
+        }
+    }
+    pub(super) fn invalidate_key(&self, code: u16) {
         let s = self.state.borrow();
-        if let Some(t) = s.layout.tiles.iter().find(|t| t.code == code) {
+        if let Some(i) = s.tile_index[code as usize] {
+            let t = &s.layout.tiles[i];
             self.canvas
                 .setNeedsDisplayInRect(rect(12 + t.x, 12 + t.y, t.w, t.h));
         }
-        if down && s.layout.kps {
-            self.canvas.setNeedsDisplayInRect(self.kps_rect());
-        }
     }
-    fn draw(&self) {
+    fn draw(&self, dirty: NSRect) {
         #[cfg(feature = "latency-check")]
         latency::FRAMES.set(latency::FRAMES.get() + 1);
         let mut s = self.state.borrow_mut();
         let now = self.start.elapsed();
         let edit = s.editor.is_some();
+        self.refresh_kps(&mut s, now);
         let mut pending = self.pending.borrow_mut();
         // 부분 갱신 대상에서 빠진 키의 마지막 페이드 프레임도 예약 유지
         pending.retain(|r| !self.canvas.needsToDrawRect(r.area));
         if !edit && !s.monitoring {
+            self.kps_at.set(None);
             pending.clear();
             drop(pending);
             self.schedule();
@@ -597,18 +650,6 @@ impl Viewer {
             );
         }
         let white = NSColor::whiteColor();
-        if !edit && s.layout.kps && self.canvas.needsToDrawRect(self.kps_rect()) {
-            if let Some(delay) = s.kps.expire(now) {
-                pending.push(Refresh {
-                    at: now + delay,
-                    area: self.kps_rect(),
-                    fading: false,
-                })
-            }
-            let a = self.kps_rect();
-            fill(a, &NSColor::darkGrayColor(), 6.);
-            text(&format!("{} KPS", s.kps.count()), a, 13., &white);
-        }
         let s = &mut *s;
         let mut cache = self.text_cache.borrow_mut();
         cache.resize_with(s.layout.tiles.len(), TileText::default);
@@ -616,6 +657,14 @@ impl Viewer {
         for (i, t) in s.layout.tiles.iter().enumerate() {
             let x = t.x + 12;
             let y = t.y + y0;
+            // AppKit의 갱신 영역 밖에 있는 키는 네이티브 영역 검사 전에 제외
+            if f64::from(x + t.w) <= dirty.origin.x
+                || f64::from(y + t.h) <= dirty.origin.y
+                || f64::from(x) >= dirty.origin.x + dirty.size.width
+                || f64::from(y) >= dirty.origin.y + dirty.size.height
+            {
+                continue;
+            }
             let a = rect(x, y, t.w, t.h);
             if !self.canvas.needsToDrawRect(a) {
                 continue;

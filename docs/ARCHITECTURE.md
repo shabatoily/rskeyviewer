@@ -1,45 +1,75 @@
 # rskeyviewer 기술 아키텍처
 
-설계 초안 · [기능 명세](./FEATURES.md) · [UI/UX 명세](./UI-UX.md) · [개발 로드맵](./ROADMAP.md)
+macOS 구현 · Windows 확장 계획 · [기능 명세](./FEATURES.md) · [UI/UX 명세](./UI-UX.md) · [개발 로드맵](./ROADMAP.md)
 
-Rust 단일 실행 파일로 시작. macOS와 Windows가 입력 판정, 집계, 레이아웃 데이터와 저장 형식을 공유하고 각 OS의 이벤트 루프와 그리기 API 사용. 게임 부하 상태에서 입력 누락과 프레임 시간 변화를 우선 검증.
+Rust 단일 실행 파일. 현재 macOS에서 전역 입력, 편집, 오버레이와 기록 조회 지원. Windows용 네이티브 구현은 [macOS 종합 검증](./ROADMAP.md#5-macos-종합-검증) 이후 진행 예정.
 
 ## 1. 모듈 경계
 
-예정 구조. 파일 분리는 해당 기능 구현 시 진행.
+### 현재 Rust 코드 구조
 
-```text
-src/
-  main.rs             실행 플랫폼 선택, 시작과 종료
-  app.rs              편집·보기 전환, 세션 제어, 저장 결과 처리
-  keys.rs             물리 키 식별, 등록 키 조회, 눌림 전이
-  stats.rs            세션 시계, KPS, 초별 집계와 구간 조회
-  layout.rs           프리셋, 좌표, 격자, 스타일, 표시 영역 계산
-  storage.rs          설정과 기록 직렬화, 저장 작업과 복구
-  platform/
-    mod.rs            대상 OS에 맞는 모듈 선택
-    macos/            입력, 창, 그리기, 메뉴 막대
-    windows/          입력, 창, 그리기, 시스템 트레이
+`src/main.rs`에서 시작해 화살표 방향으로 주요 호출·참조 관계를 표시. 점선은 테스트 또는 `latency-check` 기능을 켠 빌드에서만 포함되는 모듈.
+
+```mermaid
+flowchart TB
+    entry["main.rs<br/>실행 진입점"]
+    subgraph mac["src/platform/macos/ · 네이티브 앱"]
+        viewer["mod.rs · Viewer / State<br/>전역 입력 · 상태 전환 · 갱신 예약"]
+        ui["ui.rs<br/>레이아웃 편집 · 부분 렌더링"]
+        history["history.rs<br/>통계 창 · 기록 조회"]
+        appearance["appearance.rs<br/>프리셋 전환 · 스타일 편집"]
+        labels["labels.rs<br/>키 코드별 표시 이름"]
+        latency["latency.rs<br/>입력 지연 검사"]
+        viewer --> ui
+        viewer --> history
+        viewer -.-> latency
+        ui --> appearance
+        ui --> labels
+        history --> labels
+    end
+    subgraph shared["src/ · 공통 로직"]
+        keys["keys.rs · Key / Kps<br/>키 강조 상태 · 초당 입력 수"]
+        stats["stats.rs · Session / Record<br/>세션 집계 · 구간 통계"]
+        layout["layout.rs · Layout / Tile<br/>키 배치 · 크기"]
+        presets["presets.rs · Presets / Style<br/>프리셋 관리 · 설정 저장"]
+        storage["storage.rs<br/>세션 기록 저장 · 조회"]
+        layout <-->|Layout · Style| presets
+        presets -->|전환 전 저장| storage
+        storage -->|Record| stats
+    end
+    entry -->|macOS · platform::run| viewer
+    viewer --> keys
+    viewer --> stats
+    viewer --> presets
+    appearance --> presets
+    ui --> layout
+    history --> storage
 ```
 
-- Cargo 패키지 하나에서 `cfg(target_os)`로 구현 선택. OS 바인딩은 Cargo의 대상별 의존성으로 선언.
-- 공통 모듈은 OS 핸들 없이 키, 시각, 사용자 명령을 받아 상태 변경과 다시 그릴 영역을 반환. 테스트에서 시각을 직접 주입.
-- 플랫폼 모듈은 콜백 수명, 메인 스레드 제약, 네이티브 자원 해제 담당. 각 `unsafe` 경계에 호출자가 보장하는 조건 기록.
-- 외부 의존성은 OS 바인딩과 `serde`, `serde_json`부터 도입. 시간, 스레드, 채널, 컬렉션은 Rust 표준 라이브러리 사용.
+- `main.rs`의 `#[path]` 속성으로 `platform/macos/mod.rs`를 `platform` 모듈로 직접 연결. macOS 이외의 대상에서는 지원 안내 출력 후 종료.
+- 입력 경로는 `mod.rs`의 `on_event` → `State::input` → `ui.rs`의 `Viewer::invalidate_key` 순서. 실제 그리기는 AppKit의 `drawRect:` 호출 시 수행.
+- `layout.rs`는 타일과 레이아웃에 `Style`을 적용하고, `presets.rs`는 프리셋별 `Layout`을 관리.
+
+### 확장 계획
+
+Windows 지원 시 플랫폼 선택을 `platform/mod.rs`로 분리하고 `platform/windows/` 추가 예정. 현재 `Viewer`와 `State`가 담당하는 편집·보기 전환 및 세션 제어는 공통 `app.rs`로 분리할 후보.
+
+- 입력 판정·집계·배치·파일 형식은 공통 모듈에서 재사용. 창과 입력 이벤트 수명, 메인 스레드 제약, 네이티브 API 호출은 플랫폼 모듈에 격리.
 
 ## 2. 플랫폼별 구현
 
-| 영역 | macOS | Windows |
+| 영역 | macOS 구현 | Windows 계획 |
 | --- | --- | --- |
-| Rust 바인딩 후보 | objc2 계열 AppKit·Core Graphics·Core Foundation 바인딩 | windows |
+| Rust 바인딩 | objc2 계열 AppKit·Core Graphics·Core Foundation 바인딩 | windows |
 | 입력 | CGEventTap, listenOnly | Raw Input, RIDEV_INPUTSINK, WM_INPUT |
-| 창과 메뉴 | AppKit NSPanel, NSWindow, NSStatusItem | Win32 창, 알림 영역 메뉴 |
-| 오버레이 | 투명 NSPanel, Core Graphics | 계층화 창, Direct2D·DirectWrite, 알파 합성 |
+| 창과 메뉴 | AppKit NSWindow, NSStatusItem | Win32 창, 알림 영역 메뉴 |
+| 오버레이 | 테두리 없는 NSWindow, NSView 부분 그리기 | 계층화 창, Direct2D·DirectWrite, 알파 합성 |
 | 이벤트 대기 | AppKit 메인 런 루프 | Win32 메시지 루프 |
 
-- macOS는 [수신 전용 이벤트 탭](https://developer.apple.com/documentation/coregraphics/cgeventtapoptions/listenonly)으로 누름·뗌과 보조 키 변경을 관찰. 보조 키는 좌우 각각의 상태로 판정. 권한 거부와 탭 비활성화는 감지 중단으로 전달.
-- Windows는 앱 소유 창 한 곳에서 [백그라운드 키보드 입력](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-raw-input)을 수신. [RAWKEYBOARD](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawkeyboard)의 MakeCode와 E0/E1 접두사를 함께 사용하고 BREAK로 뗌 판정.
-- 물리 위치를 공통 `KeyId`로 매핑. 표시 문자열과 저장 ID 분리. 좌우 Shift, 숫자열과 숫자패드, 주 Enter와 숫자패드 Enter를 별도 테스트. 매핑 불가 키는 등록 단계에서 안내.
+- macOS는 [수신 전용 이벤트 탭](https://developer.apple.com/documentation/coregraphics/cgeventtapoptions/listenonly)으로 누름·뗌과 보조 키 변경을 관찰. 보조 키는 좌우 각각의 상태로 판정. 시작 시 권한이 없으면 허용 및 재실행 안내 후 종료. 실행 중 감지 중단 시 집계 일시 정지.
+- Windows에서는 앱 소유 창 한 곳에서 [백그라운드 키보드 입력](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-raw-input)을 수신. [RAWKEYBOARD](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawkeyboard)의 MakeCode와 E0/E1 접두사를 함께 사용하고 BREAK로 뗌 판정 예정.
+- macOS 물리 키 코드는 `u16`. `layout.rs`에서 0~127 범위와 중복 여부 검증. 편집 중에는 `labels.rs`에서 표시 이름을 찾을 수 있는 키만 등록. 플랫폼 간 키 코드 변환은 미구현.
+
 - 게임 입력을 소비하거나 합성하지 않음. 투명 창 합성 비용, 클릭 통과, 보조 키 동작, 독점 전체 화면 호환성은 실기기 검증 대상.
 
 ## 3. 입력과 렌더링
@@ -48,15 +78,15 @@ src/
 OS 입력 → 물리 키 변환 → 등록 여부 → 눌림 상태 변경 → 표시 갱신 요청
                                         └ 새 누름 + 집계 중 → 통계 갱신
 OS 그리기 요청 → 변경된 키·숫자·그래프 그리기
-저장·조회 요청 → 작업 스레드 → 완료 메시지 → 메인 루프
+기록 파일 작업 → 작업 스레드 → DispatchQueue::main → 결과 반영
 ```
 
-- 메인 스레드가 입력과 화면 상태를 단독 소유. 콜백에서 파일 접근, 로그 출력, 전체 그래프 계산, 직접 그리기 금지. 네이티브 UI 호출 전에 상태 변경을 끝내 재진입 시 중복 처리 방지.
-- 편집 중 등록은 편집 창에 포커스가 있을 때만 처리. 보기 중에는 등록된 키만 상태 테이블에서 조회. 같은 상태의 반복 이벤트는 무시.
-- 누름과 뗌은 모두 순서대로 반영하고 그리기 요청만 병합. 한 프레임 안에 눌렀다 뗀 키는 첫 그리기까지 강조 표시를 보존하고 다음 갱신에서 해제. 실제 눌림 상태와 집계 시각은 변경하지 않음.
-- 키 배경, 글꼴, 텍스트 배치와 좌표를 재사용. 논리 좌표를 출력 시 화면 배율에 맞춰 변환. 배율·스타일 변경 시 관련 캐시 재생성. 기본 색상은 공통 스타일 한 곳에서 관리.
-- 다음 KPS 만료, 표시 중인 통계의 초 경계, 활성 애니메이션 중 가장 가까운 기한에만 갱신 예약. 늦게 깨어나면 현재 시각 기준으로 한 번에 정리. 표시 변화가 없으면 이벤트 대기.
-- 저장이나 과거 기록 조회 시에만 작업 스레드 사용. 한 번에 한 작업을 처리하고 완료 시 OS 이벤트로 통지. 긴 조회 결과는 요청 ID로 대조해 이미 닫힌 화면에 반영하지 않음.
+- `mod.rs`의 입력 콜백에서 자동 반복을 제외하고 `State::input`에서 감지 상태·편집 여부·등록 여부와 눌림 전이 확인. 유효한 새 누름만 세션에 집계. 편집용 등록은 포커스를 받은 `Canvas`에서 별도 처리.
+- `keys.rs`의 `Key`는 누름 시점부터 최소 32ms 강조. 첫 그리기 전에 떼어도 `pending_draw`로 첫 강조 프레임 보존. 페이드 중 재입력 시 즉시 다시 강조. 집계에는 실제 입력 시각 사용.
+- `ui.rs`의 `invalidate_key`는 해당 타일과 누름 시 활성화된 KPS 영역만 갱신 요청. `draw`에서 `needsToDrawRect`로 그리기 대상 선별. 편집·창 재구성 등에는 전체 갱신 사용.
+- 타일당 라벨과 카운트에 각각 한 개의 `TextSlot` 사용. 내용, 영역 크기, 글꼴 이름과 크기가 같으면 문자열·글꼴·측정 크기 재사용. 위치와 색상은 그릴 때 반영.
+- `Viewer::pending`에 영역별 기한을 보관하고 가장 이른 기한에 일회성 `NSTimer` 하나 예약. 기한 변경 시 기존 타이머 취소. 만료 영역과 진행 중인 페이드를 함께 갱신하고, 다른 키의 최소 강조 시간과 KPS 만료 예약 유지. 페이드 갱신 간격은 최대 16ms로 요청.
+- `history.rs`의 통계 창은 별도 갱신 경로 사용. 현재 세션 표시 중 입력과 초 경계에 갱신. 기록 파일 작업과 프리셋 전환은 `Viewer::job`에서 한 번에 한 건 처리하고 메인 큐로 결과 전달. 편집 완료 시 설정 저장은 동기 처리.
 
 ## 4. 상태와 시간
 
@@ -79,36 +109,34 @@ OS 그리기 요청 → 변경된 키·숫자·그래프 그리기
 
 | 데이터 | 표현 | 갱신 방식 |
 | --- | --- | --- |
-| 등록·눌림 상태 | 내부 키 인덱스별 상태 배열 | 입력마다 해당 슬롯만 확인 |
-| 누적 횟수 | 키별 u64와 전체 u64 | 새 누름마다 각각 1 증가 |
-| 실시간 KPS | VecDeque에 최근 누름 시각만 유지 | 현재 시각에서 1초 이상 지난 항목 제거 후 길이 사용 |
-| 히스토리 | 입력이 있던 초별로 키 ID와 횟수 쌍 저장 | 현재 초는 키별 배열로 집계하고 초가 바뀌면 압축 |
-| 최고 구간 | 완료된 초의 최대 횟수와 첫 발생 초 | 기존 최댓값을 초과할 때만 교체 |
+| 등록·눌림 상태 | `Layout.tiles`, `[Key; 128]` | 등록 타일 검색 후 키 코드로 상태 배열 접근 |
+| 실시간 KPS | `VecDeque<Duration>` | 새 누름과 KPS 표시 갱신 시 1초 이상 지난 항목 제거 |
+| 전체 이력 | `Record.all`의 `Series` | 입력이 있는 초마다 초 번호와 전체 누적 횟수 저장 |
+| 키별 이력 | `BTreeMap<u16, Series>` | 해당 키를 누른 초와 키별 누적 횟수 저장 |
+| 최고 구간 | `Record.peak` | 이전 구간 최댓값을 캐시하고 마지막 입력 구간의 완료 여부는 조회 시 판정 |
 
-- 히스토리의 초 번호는 집계 경과 시간의 정수 부분. 빈 초는 저장하지 않고 조회 시 0으로 복원. 마지막 미완료 구간은 저장하되 최고값 계산에서 제외.
-- 초 경계 처리는 다음 입력, 통계 조회 또는 세션 종료 시 수행. 입력이 없어도 조회 시 완료된 초를 반영. 완료 구간이 모두 0이면 첫 초가 최고 구간.
-- 현재 초에 처음 등장한 키의 인덱스만 별도로 모아 초 전환 시 해당 슬롯만 정리. 저장 쌍은 키 ID 순으로 정렬해 입력 순서 미보관. 큐와 버퍼는 용량 재사용.
-- 그래프는 보이는 범위만 복원. 선택 구간은 시작 초를 이진 탐색한 뒤 종료 초 직전까지 키별 합산. 긴 조회는 완료된 구간을 불변 블록으로 공유해 작업 스레드에서 처리. 진행 중인 초는 요청 시점의 값만 복사.
-- 메모리 증가량은 입력이 있던 초와 해당 초에 등장한 키 수에 비례. 예를 들어 4키를 매초 사용하면 1시간에 14,400쌍. 장시간 실측 후 필요 시 완료 블록의 디스크 분리 검토.
+- `stats.rs`의 `Series`는 같은 초에 다시 누르면 마지막 누적값만 증가. 빈 초는 저장하지 않음. 구간 `[start, end)`의 합은 두 경계 직전의 누적값을 각각 이진 탐색한 뒤 차감.
+- `Record::frequency`는 키별 구간 합계를 내림차순 정렬. 최고 구간은 완료된 초만 비교하고 동률이면 첫 구간 유지. 완료된 초가 없으면 최고값 없음.
+- 메모리는 전체 입력이 있던 초의 수와 각 키가 등장한 초의 수에 비례. 네 키를 매초 사용하면 1시간 동안 전체 3,600쌍과 키별 14,400쌍 저장.
 
 ## 6. 로컬 저장과 실패 처리
 
-OS별 사용자 앱 데이터 디렉터리 아래 `rskeyviewer/` 사용. macOS는 Application Support, Windows는 LocalAppData 기준.
+macOS 저장 경로는 `~/Library/Application Support/rskeyviewer/`. Windows 저장 경로는 미구현.
 
-```text
-settings.json             형식 버전, 활성 프리셋 ID, 프리셋 목록
-sessions/<id>.json        형식 버전, 세션 ID, 시작 일시, 집계 시간,
-                          프리셋 이름 사본, 키별 합계, 초별 히스토리
-```
+| 파일 | 저장 내용 |
+| --- | --- |
+| `settings.json` | 현재 프리셋 이름 `active`, 이름별 배치와 스타일 `layouts` |
+| `sessions/<started_ms>-<pid>.json` | 시작 시각, 프리셋 이름, 집계 시간, 키별·전체 누적 이력, 최고 구간 캐시 |
 
-- 파일명에는 앱이 생성한 고유 ID만 사용. 프리셋 삭제와 기록 삭제 분리. 기록 목록은 통계 창을 열 때 작업 스레드에서 읽고 상세 데이터는 선택 시 로드.
-- 같은 디렉터리에 임시 파일 작성 후 쓰기 완료를 확인하고 OS별 교체 연산으로 반영. 읽기 실패나 미지원 버전은 원본을 보존하고 사용자에게 안내.
-- 종료·전환 요청 시 집계를 잠시 멈추고 세션을 고정. 저장 중 중복 요청 차단. 실패 시 전환과 종료를 보류하고 재시도 또는 취소 제공. 같은 세션 ID로 재시도해 중복 기록 방지.
-- 강제 종료나 충돌 시 저장 전 세션은 유실 가능. 초기 설계에서는 정상 종료·세션 종료·프리셋 전환 시 저장. 키 입력 원문, 개별 입력 시각, 활성 앱 정보는 저장하지 않음.
-
-- 기록 로드 시 키별 누적값을 초별 증가량으로 변환해 전체 그래프와 대조. 누락·초과·잘못된 최고 구간 캐시 발견 시 원본을 유지하고 조회 거부.
+- `presets.rs`에서 이전 단일 배치를 Default로 불러오고 다음 저장 시 프리셋 형식으로 변환. 설정 읽기 실패 시 원본을 보존하고 시작 중단.
+- `storage.rs`에서 일반 기록 저장 시 같은 디렉터리의 임시 파일에 JSON 작성 후 `sync_all`과 `rename` 수행. 기록 목록은 파일명 기준 역순으로 조회하고 선택 시 상세 데이터 로드.
+- 프리셋 전환 시 입력이 있으면 `save_before_switch`로 새 기록을 하드 링크로 게시한 뒤 설정 교체. 설정 교체 실패 시 새 기록 삭제 시도. 삭제도 실패하면 두 오류를 함께 반환. 전환 실패 시 기존 세션 복원.
+- `Record::valid`에서 초 번호와 누적값의 증가 여부, 경과 시간 범위, 키별 증가량과 전체 그래프의 초별 일치 여부, 최고 구간 캐시 검증. 불일치 시 원본을 유지하고 조회 거부.
+- 정상 종료·세션 종료·프리셋 전환 시 입력이 있는 세션만 저장. 강제 종료 시 미저장 기록 유실 가능. 입력 문자열, 개별 입력 시각과 활성 앱 정보는 저장 대상에서 제외.
 
 ## 7. 검증 계획
+
+[macOS 합성 입력 재측정](../benchmark/2026-12-18-macos-03/README.md)에서 유휴 60초 추가 그리기 0회, 입력 6,300회 집계 일치 확인. 아래 게임 부하 검증과 실제 1시간 연속 실행은 미완료.
 
 - 공통 로직은 가상 시각과 입력 열로 테스트. [기능 명세의 계산 예시](./FEATURES.md#계산-예시), 정확히 1초인 경계, 자동 반복, 동시 입력, 정지와 재개, 저장 실패 후 재시도 포함.
 - 양쪽 OS에서 릴리즈 빌드로 동일한 게임 장면과 그래픽 설정, 프레임 제한, 주사율 유지. 앱 미실행과 아래 조건을 각각 3회 이상 비교. 장비·OS·빌드와 측정 도구 기록.

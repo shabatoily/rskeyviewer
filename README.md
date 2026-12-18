@@ -2,6 +2,8 @@
 
 macOS용 Rust 네이티브 키뷰어. 선택한 물리 키의 눌림 상태, 누적 횟수와 최근 1초 입력 수(KPS) 표시.
 
+[기능 명세](docs/FEATURES.md) · [UI/UX](docs/UI-UX.md) · [Rust 모듈 구조](docs/ARCHITECTURE.md#현재-rust-코드-구조) · [개발 로드맵](docs/ROADMAP.md)
+
 ## 실행
 
 macOS에서 Rust 2024 에디션 지원 도구와 Xcode Command Line Tools 필요.
@@ -45,12 +47,16 @@ cargo run --release
 
 ## 검증
 
-[플랫폼별 성능 측정 이력](./benchmark/README.md)
+[성능 측정 이력](./benchmark/README.md) · [부분 렌더링 및 텍스트 캐싱 적용 후 재측정](./benchmark/2026-12-18-macos-03/README.md)
+
+M4 Pro · macOS 15.7.4 · Release에서 4키 합성 입력으로 측정. 유휴 60초 동안 추가 그리기 0회. 10 KPS에서 평균 CPU 3.18% / 8.14%, 100 KPS에서 13.29% / 14.06% (페이드 끔 / 150ms, 단일 코어 기준). 최대 RSS 32.20 MiB. 실제 게임 부하와 장시간 메모리 변화는 미측정.
 
 ```sh
 cargo fmt --check
-cargo test
-cargo clippy --all-targets -- -D warnings
+cargo check
+cargo test --all-features
+cargo clippy --all-targets --all-features -- -D warnings
+cargo build
 cargo test --release input_during_history_read -- --ignored --nocapture
 cargo run --release --features latency-check -- --check-latency
 ```

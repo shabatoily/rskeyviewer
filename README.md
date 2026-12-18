@@ -2,7 +2,7 @@
 
 macOS용 Rust 네이티브 키뷰어. 선택한 물리 키의 눌림 상태, 누적 횟수와 최근 1초 입력 수(KPS) 표시.
 
-[기능 명세](docs/FEATURES.md) · [UI/UX](docs/UI-UX.md) · [Rust 모듈 구조](docs/ARCHITECTURE.md#현재-rust-코드-구조) · [개발 로드맵](docs/ROADMAP.md)
+[기능 명세](docs/FEATURES.md) · [UI/UX](docs/UI-UX.md) · [Rust 모듈 구조](docs/ARCHITECTURE.md#현재-rust-코드-구조) · [개발 로드맵](docs/ROADMAP.md) · [남은 작업](docs/TODO.md)
 
 ## 실행
 

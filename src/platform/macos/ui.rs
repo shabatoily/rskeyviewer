@@ -316,6 +316,8 @@ impl Viewer {
         self.history.refresh_live();
     }
     pub(super) fn configure(&self) {
+        self.pending.borrow_mut().clear();
+        self.schedule();
         let s = self.state.borrow();
         let edit = s.editor.is_some();
         let batch = s.editor.as_ref().is_some_and(|e| e.batch.is_some());
@@ -382,42 +384,105 @@ impl Viewer {
     }
 }
 pub(super) fn text(value: &str, area: NSRect, size: f64, color: &NSColor) {
-    styled_text(value, area, size, color, "System")
+    TextLayout::new(value, area, size, "System").draw(area, color)
 }
-fn styled_text(value: &str, area: NSRect, size: f64, color: &NSColor, name: &str) {
-    let size = size.min(area.size.height * 0.8);
-    let font = if name == "System" {
-        None
-    } else {
-        NSFont::fontWithName_size(&NSString::from_str(name), size)
+
+struct TextLayout {
+    string: Retained<NSString>,
+    font: Retained<NSFont>,
+    dim: NSSize,
+}
+
+impl TextLayout {
+    fn new(value: &str, area: NSRect, size: f64, name: &str) -> Self {
+        let string = NSString::from_str(value);
+        let mut size = size.min(area.size.height * 0.8);
+        loop {
+            let font = if name == "System" {
+                None
+            } else {
+                NSFont::fontWithName_size(&NSString::from_str(name), size)
+            }
+            .unwrap_or_else(|| NSFont::boldSystemFontOfSize(size));
+            let dim = unsafe {
+                let attrs = NSDictionary::<NSString, AnyObject>::from_slices(
+                    &[NSFontAttributeName],
+                    &[&font],
+                );
+                string.sizeWithAttributes(Some(&attrs))
+            };
+            if dim.width <= area.size.width || size <= 6. {
+                return Self { string, font, dim };
+            }
+            size = (size * area.size.width / dim.width).floor().max(6.);
+        }
     }
-    .unwrap_or_else(|| NSFont::boldSystemFontOfSize(size));
-    let string = NSString::from_str(value);
-    // AppKit의 글꼴과 색상 속성은 각각 NSFont, NSColor 객체를 요구
-    unsafe {
-        let attrs = NSDictionary::<NSString, AnyObject>::from_slices(
-            &[NSFontAttributeName, NSForegroundColorAttributeName],
-            &[&font, color],
-        );
-        let dim = string.sizeWithAttributes(Some(&attrs));
-        if dim.width > area.size.width && size > 6. {
-            return styled_text(
-                value,
-                area,
-                (size * area.size.width / dim.width).floor().max(6.),
-                color,
-                name,
+    fn draw(&self, area: NSRect, color: &NSColor) {
+        unsafe {
+            let attrs = NSDictionary::<NSString, AnyObject>::from_slices(
+                &[NSFontAttributeName, NSForegroundColorAttributeName],
+                &[&self.font, color],
+            );
+            self.string.drawAtPoint_withAttributes(
+                NSPoint::new(
+                    area.origin.x + (area.size.width - self.dim.width) * 0.5,
+                    area.origin.y + (area.size.height - self.dim.height) * 0.5,
+                ),
+                Some(&attrs),
             );
         }
-        string.drawAtPoint_withAttributes(
-            NSPoint::new(
-                area.origin.x + (area.size.width - dim.width) * 0.5,
-                area.origin.y + (area.size.height - dim.height) * 0.5,
-            ),
-            Some(&attrs),
-        );
     }
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum Content {
+    Label(u16),
+    Count(u64),
+}
+
+struct CachedText {
+    content: Content,
+    bounds: NSSize,
+    size: f64,
+    name: String,
+    layout: TextLayout,
+}
+
+#[derive(Default)]
+struct TextSlot(Option<CachedText>);
+
+impl TextSlot {
+    fn draw(&mut self, content: Content, area: NSRect, size: f64, color: &NSColor, name: &str) {
+        // 페이드 색상과 위치는 글자 크기에 영향을 주지 않음
+        if let Some(c) = &self.0
+            && c.content == content
+            && c.bounds == area.size
+            && c.size == size
+            && c.name == name
+        {
+            return c.layout.draw(area, color);
+        }
+        let layout = match content {
+            Content::Label(code) => TextLayout::new(labels::name(code), area, size, name),
+            Content::Count(n) => TextLayout::new(&n.to_string(), area, size, name),
+        };
+        layout.draw(area, color);
+        self.0 = Some(CachedText {
+            content,
+            bounds: area.size,
+            size,
+            name: name.into(),
+            layout,
+        });
+    }
+}
+
+#[derive(Default)]
+pub(super) struct TileText {
+    label: TextSlot,
+    count: TextSlot,
+}
+
 pub(super) fn fill(area: NSRect, color: &NSColor, r: f64) {
     color.setFill();
     NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(area, r, r).fill();
@@ -443,7 +508,13 @@ impl Viewer {
         let mut s = self.state.borrow_mut();
         let now = self.start.elapsed();
         let edit = s.editor.is_some();
+        let mut pending = self.pending.borrow_mut();
+        // 부분 갱신 대상에서 빠진 키의 마지막 페이드 프레임도 예약 유지
+        pending.retain(|r| !self.canvas.needsToDrawRect(r.area));
         if !edit && !s.monitoring {
+            pending.clear();
+            drop(pending);
+            self.schedule();
             let a = self.canvas.bounds();
             fill(a, &NSColor::darkGrayColor(), 6.);
             text("Paused · RS Paused → Retry", a, 14., &NSColor::whiteColor());
@@ -473,30 +544,40 @@ impl Viewer {
             );
         }
         let white = NSColor::whiteColor();
-        if !edit && s.layout.kps {
+        if !edit && s.layout.kps && self.canvas.needsToDrawRect(self.kps_rect()) {
             if let Some(delay) = s.kps.expire(now) {
-                self.schedule(now + delay)
+                pending.push(Refresh {
+                    at: now + delay,
+                    area: self.kps_rect(),
+                    fading: false,
+                })
             }
             let a = self.kps_rect();
             fill(a, &NSColor::darkGrayColor(), 6.);
             text(&format!("{} KPS", s.kps.count()), a, 13., &white);
         }
         let s = &mut *s;
+        let mut cache = self.text_cache.borrow_mut();
+        cache.resize_with(s.layout.tiles.len(), TileText::default);
         let mut preview_drawn = false;
         for (i, t) in s.layout.tiles.iter().enumerate() {
+            let x = t.x + 12;
+            let y = t.y + y0;
+            let a = rect(x, y, t.w, t.h);
+            if !self.canvas.needsToDrawRect(a) {
+                continue;
+            }
             let key = &s.keys[t.code as usize];
             let selected = s.editor.as_ref().is_some_and(|e| e.selected == Some(i));
             let source = s.editor.as_ref().map_or(key, |e| &e.preview);
             let fade = t.style.fade_ms.or(s.layout.style.fade_ms).unwrap_or(0);
             let (amount, next) = source.intensity(now, fade);
             if let Some(delay) = next {
-                self.schedule(now + delay)
-            }
-            let x = t.x + 12;
-            let y = t.y + y0;
-            let a = rect(x, y, t.w, t.h);
-            if !self.canvas.needsToDrawRect(a) {
-                continue;
+                pending.push(Refresh {
+                    at: now + delay,
+                    area: a,
+                    fading: amount < 1.,
+                })
             }
             let style = t.style.resolve(&s.layout.style);
             let fg = appearance::blend(style.foreground, amount);
@@ -516,16 +597,16 @@ impl Viewer {
                 0
             };
             let area = |top, height| rect(x + inset + 1, top, t.w - 2 * inset - 2, height);
-            styled_text(
-                labels::name(t.code),
+            cache[i].label.draw(
+                Content::Label(t.code),
                 area(y + inset, t.h - extra - 2 * inset),
                 f64::from(style.size[0].unwrap_or(20)),
                 &fg,
                 style.font_name(0),
             );
             if s.layout.counts {
-                styled_text(
-                    &s.session.record.count(t.code).to_string(),
+                cache[i].count.draw(
+                    Content::Count(s.session.record.count(t.code)),
                     area(y + t.h - extra - inset, extra),
                     f64::from(style.size[1].unwrap_or(12)),
                     &fg,
@@ -542,6 +623,8 @@ impl Viewer {
                 s.keys[t.code as usize].drawn(now)
             }
         }
+        drop(pending);
+        self.schedule();
         if preview_drawn && let Some(e) = &mut s.editor {
             e.preview.drawn(now)
         }

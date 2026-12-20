@@ -267,7 +267,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(collision.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(crate::storage::read(&files[0]).unwrap().preset, "Default");
-        fs::remove_file(&files[0]).unwrap();
+        fs::remove_file(blocked.join("history.redb")).unwrap();
         fs::remove_dir(blocked).unwrap();
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();

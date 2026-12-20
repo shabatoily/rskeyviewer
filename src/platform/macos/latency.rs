@@ -34,6 +34,9 @@ pub(super) fn run(mtm: MainThreadMarker) -> Result<(), &'static str> {
         return Err("Unexpected benchmark argument");
     }
     let mut presets = Presets::default();
+    if mode == "history" {
+        return check_history(mtm, &app, presets);
+    }
     let rate = match mode.as_str() {
         "" | "macbook" => None,
         "heavy" => Some(100),
@@ -454,4 +457,74 @@ fn viewer_input_cost() {
             println!("INPUT {},{mode},{ns:.3},{bytes}", run + 1);
         }
     }
+}
+
+#[cfg(feature = "latency-check")]
+fn check_history(
+    mtm: MainThreadMarker,
+    app: &NSApplication,
+    mut presets: Presets,
+) -> Result<(), &'static str> {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("rskey-timer-{}", std::process::id()));
+    fs::create_dir(&root).map_err(|_| "Cannot create history test directory")?;
+    let dir = root.join("sessions");
+    builtins::install(&mut presets);
+    presets.active = "WASD + Mouse".into();
+    Viewer::install(mtm, None, root.join("settings.json"), presets)?;
+    with_view(|v| {
+        let mut s = v.state.borrow_mut();
+        let now = v.start.elapsed();
+        s.resume(now);
+        for code in [13, MOUSE] {
+            assert!(s.input(code, true, now));
+            assert!(s.input(code, false, now));
+        }
+        drop(s);
+        v.schedule_checkpoint(60.);
+    });
+    let phase = Cell::new(false);
+    let check = RcBlock::new(move |_: NonNull<NSTimer>| {
+        with_view(|v| {
+            assert!(
+                v.start.elapsed() < Duration::from_secs(80),
+                "History timer timed out"
+            );
+            if v.history.busy.get() {
+                return;
+            }
+            if !phase.get() {
+                if v.state.borrow().session.record.saved.is_none() {
+                    return;
+                }
+                let files = storage::list(&dir).unwrap();
+                assert_eq!(files.len(), 1);
+                assert_eq!(storage::read(&files[0]).unwrap().total(), 2);
+                println!(
+                    "Checkpoint saved after {:.2}s",
+                    v.start.elapsed().as_secs_f64()
+                );
+                assert!(v.state.borrow_mut().input(MOUSE, true, v.start.elapsed()));
+                phase.set(true);
+                v.finish(false);
+                return;
+            }
+            let files = storage::list(&dir).unwrap();
+            assert_eq!(files.len(), 1);
+            let r = storage::read(&files[0]).unwrap();
+            assert_eq!(r.count(13), 1);
+            assert_eq!(r.count(MOUSE), 2);
+            fs::remove_file(dir.join("history.redb")).unwrap();
+            fs::remove_dir(&dir).unwrap();
+            fs::remove_dir(&root).unwrap();
+            println!("End session: 1 session, 1 key, 2 clicks");
+            std::process::exit(0);
+        })
+    });
+    // 메인 런 루프에서 임시 DB 저장 결과만 확인. 실제 입력 탭과 사용자 설정은 사용하지 않음
+    unsafe {
+        NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.25, true, &check);
+    }
+    app.run();
+    Err("History check interrupted")
 }

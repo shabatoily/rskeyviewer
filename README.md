@@ -68,7 +68,8 @@ cargo run --release
 - **Peak**로 완료된 초 중 입력량이 가장 많은 첫 구간 선택. **All seconds**로 전체 범위 복귀. 그래프는 한 번에 60초 표시.
 - **End session**으로 저장 후 집계 정지. **Start new**로 새 세션 시작. **Reset**은 확인 후 현재 집계만 버리고 재시작.
 - 왼쪽 목록에서 이전 기록 조회. **Delete selected** 또는 **Delete all**은 확인 후 저장된 기록만 삭제. **Current session**으로 실시간 화면 복귀.
-- 입력이 있는 세션은 수동 종료 또는 정상적인 앱 종료 시 `~/Library/Application Support/rskeyviewer/sessions/`에 JSON으로 저장. 강제 종료 시 미저장 기록 유실 가능.
+- 입력이 있으면 약 60초 간격으로 `~/Library/Application Support/rskeyviewer/sessions/history.redb`에 저장. 세션 종료·정상 종료·프리셋 전환 시 남은 입력 저장.
+- 비정상 종료 후 마지막 저장분까지 **Statistics & history**에서 조회. 아직 저장하지 못한 입력은 유실 가능. 이전 JSON 기록도 별도 변환 없이 조회·삭제 가능. [저장 구조와 복구](docs/STORAGE.md) 참조.
 
 ## 검증
 

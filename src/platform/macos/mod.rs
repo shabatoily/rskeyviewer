@@ -59,7 +59,7 @@ define_class!(
         fn terminate(&self, _: &NSApplication) -> NSApplicationTerminateReply {
             let mut reply = NSApplicationTerminateReply::TerminateNow;
             with_view(|v| {
-                reply = if v.prepare_quit() {
+                reply = if v.defer_quit(){NSApplicationTerminateReply::TerminateLater}else if v.prepare_quit() {
                     v.finish(true)
                 } else {
                     NSApplicationTerminateReply::TerminateCancel
@@ -434,6 +434,7 @@ unsafe extern "C-unwind" fn on_event(
         if v.state.borrow_mut().input(code, down, v.start.elapsed()) {
             v.invalidate_key(code);
             if down {
+                v.schedule_checkpoint(60.);
                 v.history.input_changed()
             }
         }
@@ -680,7 +681,7 @@ mod tests {
             latency::check("State::input during history reads", &mut samples);
             assert_eq!(s.session.record.total(), 50_000);
         });
-        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(dir.join("history.redb")).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
 }

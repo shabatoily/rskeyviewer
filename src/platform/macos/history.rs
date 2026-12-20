@@ -3,9 +3,10 @@ use super::*;
 use crate::stats::Record;
 use dispatch2::DispatchQueue;
 use objc2::sel;
-use std::{fs, io};
+use std::io;
+use storage::Archive;
 
-const BARS: u64 = 60;
+const BARS: u64 = crate::stats::HISTORY_SECONDS;
 const ROWS: usize = 9;
 const FILES: usize = 12;
 fn clock(t: u64) -> String {
@@ -20,10 +21,11 @@ fn date(ms: u64) -> String {
 #[derive(Default)]
 struct Page {
     mouse: bool,
-    files: Vec<PathBuf>,
+    files: Vec<Archive>,
     dates: Vec<String>,
     first: usize,
-    archive: Option<(PathBuf, Record)>,
+    archive: Option<(Archive, Record)>,
+    older: Option<(storage::Window, Option<Record>)>,
     offset: Option<u64>,
     selected: Option<(u64, u64)>,
     row: usize,
@@ -32,6 +34,7 @@ struct Page {
 }
 impl Page {
     fn reset(&mut self) {
+        self.older = None;
         self.hover = None;
         self.selected = None;
         self.notice.clear();
@@ -59,6 +62,10 @@ pub(super) struct History {
     pub(super) busy: Cell<bool>,
     ticking: Cell<bool>,
     input_pending: Cell<bool>,
+    save_pending: Cell<bool>,
+    saving: Cell<bool>,
+    quit_after_save: Cell<bool>,
+    saved_count: Cell<u64>,
 }
 impl History {
     fn refresh(&self) {
@@ -243,6 +250,75 @@ impl Viewer {
     fn dir(&self) -> PathBuf {
         self.path.with_file_name("sessions")
     }
+    pub(super) fn schedule_checkpoint(&self, delay: f64) {
+        if self.path.as_os_str().is_empty() || self.history.save_pending.replace(true) {
+            return;
+        }
+        let block = RcBlock::new(|_: NonNull<NSTimer>| {
+            with_view(|v| {
+                v.history.save_pending.set(false);
+                v.checkpoint();
+            })
+        });
+        // 입력이 있는 구간에서만 일회성 타이머 예약
+        unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_repeats_block(delay, false, &block);
+        }
+    }
+    fn checkpoint(&self) {
+        if self.history.busy.get() {
+            self.schedule_checkpoint(1.);
+            return;
+        }
+        let s = self.state.borrow();
+        let count = s.session.record.total();
+        if s.session.stopped || count == 0 || count == self.history.saved_count.get() {
+            return;
+        }
+        let mut snapshot = s.session.record.clone();
+        snapshot.elapsed = s.session.elapsed(self.start.elapsed());
+        let second = snapshot.elapsed.as_secs();
+        drop(s);
+        let dir = self.dir();
+        self.history.saving.set(true);
+        self.job(
+            move || storage::save(&dir, &snapshot),
+            move |v, result| {
+                v.history.saving.set(false);
+                match result {
+                    Ok(_) => {
+                        v.state.borrow_mut().session.record.checkpointed(second);
+                        v.history.saved_count.set(count);
+                    }
+                    Err(e) => {
+                        eprintln!("History checkpoint failed: {e}");
+                        v.schedule_checkpoint(60.);
+                    }
+                }
+                if v.history.quit_after_save.replace(false) {
+                    let app = NSApplication::sharedApplication(v.window.mtm());
+                    let reply = if v.prepare_quit() {
+                        v.finish(true)
+                    } else {
+                        NSApplicationTerminateReply::TerminateCancel
+                    };
+                    if reply != NSApplicationTerminateReply::TerminateLater {
+                        app.replyToApplicationShouldTerminate(
+                            reply == NSApplicationTerminateReply::TerminateNow,
+                        );
+                    }
+                }
+            },
+        )
+    }
+    pub(super) fn defer_quit(&self) -> bool {
+        if self.history.saving.get() {
+            self.history.quit_after_save.set(true);
+            true
+        } else {
+            false
+        }
+    }
     pub(super) fn show_history(&self) {
         let mtm = self.window.mtm();
         let w = self.history.window.get_or_init(|| make_window(mtm));
@@ -308,30 +384,21 @@ impl Viewer {
         self.job(
             move || storage::list(&dir),
             |v, files| {
-                if let Ok(files) = files {
+                if let Ok(mut files) = files {
+                    let s = v.state.borrow();
+                    if s.session.record.saved.is_some() {
+                        let active = Archive::current(&v.dir(), &s.session.record);
+                        files.retain(|file| file != &active);
+                    }
                     let mut p = v.history.page.borrow_mut();
-                    p.dates = files
-                        .iter()
-                        .map(|f| {
-                            date(
-                                f.file_stem()
-                                    .unwrap()
-                                    .to_string_lossy()
-                                    .split('-')
-                                    .next()
-                                    .unwrap()
-                                    .parse()
-                                    .unwrap_or(0),
-                            )
-                        })
-                        .collect();
+                    p.dates = files.iter().map(|f| date(f.started_ms())).collect();
                     p.files = files;
                     p.first = p.first.min(p.files.len().saturating_sub(FILES));
                 }
             },
         )
     }
-    fn load_record(&self, path: PathBuf) {
+    fn load_record(&self, path: Archive) {
         self.job(
             move || storage::read(&path).map(|r| (path, r)),
             |v, result| {
@@ -367,7 +434,7 @@ impl Viewer {
             return;
         }
         self.job(
-            move || files.iter().try_for_each(fs::remove_file),
+            move || storage::delete(&files),
             |v, result| {
                 if result.is_ok() {
                     let mut p = v.history.page.borrow_mut();
@@ -381,6 +448,7 @@ impl Viewer {
     }
     pub(super) fn restart(&self) {
         let mut s = self.state.borrow_mut();
+        self.history.saved_count.set(0);
         s.session = Session::default();
         s.kps = Kps::default();
         s.cps = Kps::default();
@@ -444,7 +512,25 @@ impl Viewer {
             11 => {
                 drop(p);
                 if self.confirm("Discard current statistics and start over?") {
-                    self.restart()
+                    let s = self.state.borrow();
+                    let checkpoint = s
+                        .session
+                        .record
+                        .saved
+                        .map(|_| Archive::current(&self.dir(), &s.session.record));
+                    drop(s);
+                    if let Some(file) = checkpoint {
+                        self.job(
+                            move || storage::delete(&[file]),
+                            |v, result| {
+                                if result.is_ok() {
+                                    v.restart()
+                                }
+                            },
+                        )
+                    } else {
+                        self.restart()
+                    }
                 }
             }
             14 | 15 => {
@@ -566,6 +652,50 @@ impl Viewer {
             16,
             240,
         );
+        let from = r.retained_from();
+        let (first, end) = p.span(elapsed);
+        let (start, stop) = p
+            .selected
+            .map_or((0, end), |(a, b)| (a.min(b), a.max(b) + 1));
+        let older = if first < from || (start > 0 && start < from) || stop < from {
+            let request = storage::Window {
+                file: p
+                    .archive
+                    .as_ref()
+                    .map_or_else(|| Archive::current(&self.dir(), r), |a| a.0.clone()),
+                first,
+                selected: p.selected.map(|_| (start, stop)),
+                from,
+            };
+            if let Some((_, cached)) = p.older.as_ref().filter(|(key, _)| *key == request) {
+                let Some(old) = cached else {
+                    label(
+                        "Could not read history. Select All seconds to retry.",
+                        220,
+                        110,
+                        600,
+                    );
+                    return;
+                };
+                Some(old.counts(p.mouse))
+            } else {
+                label("Loading…", 220, 110, 600);
+                drop(p);
+                drop(s);
+                if !self.history.busy.get() {
+                    let query = request.clone();
+                    self.job(
+                        move || storage::read_window(&query.file, Some(&query)),
+                        move |v, result| {
+                            v.history.page.borrow_mut().older = Some((request, result.ok()));
+                        },
+                    );
+                }
+                return;
+            }
+        } else {
+            None
+        };
         let r = r.counts(p.mouse);
         let (unit, items) = if p.mouse {
             ("clicks", "buttons")
@@ -581,21 +711,24 @@ impl Viewer {
             44,
             410,
         );
-        let (first, end) = p.span(elapsed);
-        let (start, stop) = p
-            .selected
-            .map_or((0, end), |(a, b)| (a.min(b), a.max(b) + 1));
+        let at = |sec| {
+            if sec < from {
+                older.map_or(0, |old| old.at(sec))
+            } else {
+                r.at(sec)
+            }
+        };
         let last = end.min(first + BARS);
-        let max = (first..last).map(|t| r.at(t)).max().unwrap_or(0).max(1);
+        let max = (first..last).map(at).max().unwrap_or(0).max(1);
         let detail = match p.hover.map(|index| first + index) {
-            Some(sec) if sec < last => format!("{}   ·   {} {unit}", clock(sec), r.at(sec)),
+            Some(sec) if sec < last => format!("{}   ·   {} {unit}", clock(sec), at(sec)),
             _ => format!("Scale  0 – {max}  / sec"),
         };
         label(&detail, 610, 74, 206);
         fill(rect(220, 110, 604, 162), &soft, 6.);
         for sec in first..last {
             let x = 222 + 10 * (sec - first) as i32;
-            let h = (150. * r.at(sec) as f64 / max as f64) as i32;
+            let h = (150. * at(sec) as f64 / max as f64) as i32;
             let chosen = p.selected.is_some() && (start..stop).contains(&sec);
             if chosen {
                 fill(rect(x, 110, 10, 162), &NSColor::selectedControlColor(), 1.)
@@ -610,7 +743,7 @@ impl Viewer {
                 label(&clock(sec), x - 10, 276, 64)
             }
         }
-        let rows = r.frequency(start, stop);
+        let rows = r.frequency_with(start, stop, from, older);
         let total = rows.iter().map(|x| x.1).sum::<u64>();
         let range = if p.selected.is_some() {
             format!("{} – {}", clock(start), clock(stop))

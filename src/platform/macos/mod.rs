@@ -216,12 +216,43 @@ fn with_view(f: impl FnOnce(&Viewer)) {
         }
     })
 }
+// IOLLEvent.h의 NX_DEVICE*KEYMASK. 공통 플래그는 양쪽 중 하나만 눌려도 유지됨.
+fn modifier_masks(code: u16) -> Option<(u64, u64, CGEventFlags)> {
+    let (left, l, r, common) = match code {
+        56 | 60 => (56, 0x02, 0x04, CGEventFlags::MaskShift),
+        59 | 62 => (59, 0x01, 0x2000, CGEventFlags::MaskControl),
+        58 | 61 => (58, 0x20, 0x40, CGEventFlags::MaskAlternate),
+        55 | 54 => (55, 0x08, 0x10, CGEventFlags::MaskCommand),
+        _ => return None,
+    };
+    Some((if code == left { l } else { r }, l | r, common))
+}
+
+fn modifier_down(code: u16, flags: u64) -> bool {
+    let Some((side, pair, common)) = modifier_masks(code) else {
+        return held(code);
+    };
+    // 좌우 비트가 없는 이벤트에서만 변경된 키의 공통 플래그 사용
+    if flags & pair == 0 {
+        flags & common.bits() != 0
+    } else {
+        flags & side != 0
+    }
+}
+
 fn held(code: u16) -> bool {
     if code >= MOUSE {
         return CGEventSource::button_state(
             CGEventSourceStateID::CombinedSessionState,
             CGMouseButton((code - MOUSE).into()),
         );
+    }
+    if let Some((side, pair, common)) = modifier_masks(code) {
+        let flags = CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState);
+        // 복귀 시에는 변경된 키 정보가 없으므로 공통 플래그만으로 양쪽을 누름 처리하지 않음
+        if flags.bits() & pair != 0 || !flags.contains(common) {
+            return flags.bits() & side != 0;
+        }
     }
     CGEventSource::key_state(CGEventSourceStateID::CombinedSessionState, code)
 }
@@ -370,8 +401,9 @@ unsafe extern "C-unwind" fn on_event(
         if v.state.borrow().editor.is_some() {
             return;
         }
-        //  일반 키 이벤트는 콜백이 반환될 때까지 유효
-        let field = |f| CGEvent::integer_value_field(Some(unsafe { event.as_ref() }), f);
+        // 입력 이벤트는 콜백이 반환될 때까지 유효
+        let input_event = Some(unsafe { event.as_ref() });
+        let field = |f| CGEvent::integer_value_field(input_event, f);
         let (code, down) = if matches!(
             kind,
             CGEventType::KeyDown | CGEventType::KeyUp | CGEventType::FlagsChanged
@@ -388,7 +420,7 @@ unsafe extern "C-unwind" fn on_event(
             (
                 code,
                 if kind == CGEventType::FlagsChanged {
-                    held(code)
+                    modifier_down(code, CGEvent::flags(input_event).bits())
                 } else {
                     kind == CGEventType::KeyDown
                 },
@@ -557,6 +589,51 @@ mod tests {
         s.editor = Some(Editor::default());
         s.recover(ms(1300), true, |_| false);
         assert_eq!(s.session.elapsed(ms(1500)), ms(200));
+    }
+    #[test]
+    fn modifier_press_release_and_overlap() {
+        for (left, right, l, r, common) in [
+            (56, 60, 2, 4, 1 << 17),
+            (59, 62, 1, 8192, 1 << 18),
+            (58, 61, 32, 64, 1 << 19),
+            (55, 54, 8, 16, 1 << 20),
+        ] {
+            for (a, b, x, y) in [(left, right, l, r), (right, left, r, l)] {
+                let mut s = State::new(Presets::default());
+                s.layout.add(a).unwrap();
+                s.layout.add(b).unwrap();
+                s.resume(Duration::ZERO);
+                for (i, (code, flags, down)) in [
+                    (a, common | x, true),
+                    (a, 0, false),
+                    (a, common | x, true),
+                    (b, common | x | y, true),
+                    (a, common | y, false),
+                    (b, 0, false),
+                    (b, common, true),
+                    (b, 0, false),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let now = Duration::from_millis(i as u64 * 100);
+                    let pressed = modifier_down(code, flags);
+                    assert_eq!(pressed, down);
+                    assert!(s.input(code, pressed, now));
+                    s.keys[code as usize].drawn(now);
+                    if i == 4 {
+                        assert_eq!(s.keys[b as usize].remaining(now), None);
+                    }
+                }
+                for code in [a, b] {
+                    assert_eq!(s.session.record.count(code), 2);
+                    assert_eq!(
+                        s.keys[code as usize].intensity(Duration::from_secs(1), 150),
+                        (0., None)
+                    );
+                }
+            }
+        }
     }
     #[test]
     fn distinct_physical_labels() {

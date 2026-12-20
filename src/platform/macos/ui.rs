@@ -108,7 +108,10 @@ define_class!(
         }
         #[unsafe(method(flagsChanged:))]
         fn flags(&self,event:&NSEvent){
-            if held(event.keyCode()){self.register(event.keyCode())}
+            let code = event.keyCode();
+            if modifier_down(code, event.modifierFlags().bits() as u64) {
+                self.register(code)
+            }
         }
     }
 );

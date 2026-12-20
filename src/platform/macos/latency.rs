@@ -18,6 +18,13 @@ pub(super) fn run(mtm: MainThreadMarker) -> Result<(), &'static str> {
     let app = NSApplication::sharedApplication(mtm);
     let mut args = std::env::args().skip(2);
     let mode = args.next().unwrap_or_default();
+    let mut args = args.peekable();
+    let comparison = match args.peek().map(String::as_str) {
+        Some("visible" | "hidden" | "viewer") if matches!(mode.as_str(), "normal" | "heavy") => {
+            args.next()
+        }
+        _ => None,
+    };
     let quick = match args.next().as_deref() {
         None => false,
         Some("--quick") => true,
@@ -120,23 +127,30 @@ pub(super) fn run(mtm: MainThreadMarker) -> Result<(), &'static str> {
         });
     }
     if let Some(rate) = rate {
-        return measure_load(&app, rate, quick, codes, move |index| {
-            let (kind, event) = &events[index];
-            // 합성 이벤트는 앱 내부 콜백에만 전달하며 시스템 입력 큐에는 게시하지 않음
-            unsafe {
-                let callback = if codes[index % 4] >= MOUSE {
-                    mouse::on_mouse
-                } else {
-                    on_event
-                };
-                callback(
-                    std::ptr::null_mut(),
-                    *kind,
-                    NonNull::from(&**event),
-                    std::ptr::null_mut(),
-                );
-            }
-        });
+        return measure_load(
+            &app,
+            rate,
+            quick,
+            codes,
+            comparison.as_deref(),
+            move |index| {
+                let (kind, event) = &events[index];
+                // 합성 이벤트는 앱 내부 콜백에만 전달하며 시스템 입력 큐에는 게시하지 않음
+                unsafe {
+                    let callback = if codes[index % 4] >= MOUSE {
+                        mouse::on_mouse
+                    } else {
+                        on_event
+                    };
+                    callback(
+                        std::ptr::null_mut(),
+                        *kind,
+                        NonNull::from(&**event),
+                        std::ptr::null_mut(),
+                    );
+                }
+            },
+        );
     }
     with_view(|v| {
         v.configure();
@@ -221,9 +235,14 @@ fn measure_load(
     rate: usize,
     quick: bool,
     codes: [u16; 4],
+    comparison: Option<&str>,
     send: impl Fn(usize) + 'static,
 ) -> Result<(), &'static str> {
-    let idle_secs = if quick {
+    let hidden = matches!(comparison, Some("hidden" | "viewer"));
+    let viewer = comparison == Some("viewer");
+    let idle_secs = if comparison.is_some() {
+        1.
+    } else if quick {
         2.
     } else if rate == 100 {
         60.
@@ -231,7 +250,9 @@ fn measure_load(
         3.
     };
     let phase_len = rate
-        * if quick {
+        * if comparison.is_some() {
+            6
+        } else if quick {
             2
         } else if rate == 100 {
             30
@@ -239,6 +260,12 @@ fn measure_load(
             15
         };
     with_view(|v| {
+        if hidden {
+            let mut s = v.state.borrow_mut();
+            s.layout.counts = false;
+            s.layout.kps = false;
+            s.session.stopped = viewer;
+        }
         v.configure();
         v.window.setIgnoresMouseEvents(true);
         v.window.setLevel(NSNormalWindowLevel);
@@ -247,9 +274,38 @@ fn measure_load(
         v.state.borrow_mut().resume(v.start.elapsed());
     });
     let step = Cell::new(0usize);
+    let baseline = Cell::new(None::<(Instant, u64, u64)>);
+    let compare = comparison.is_some();
     let load = RcBlock::new(move |timer: NonNull<NSTimer>| {
         with_view(|v| {
             let i = step.get();
+            if compare && i.is_multiple_of(phase_len) {
+                let now = Instant::now();
+                let cpu = process_time();
+                let frames = FRAMES.get();
+                if let Some((start, previous, first)) = baseline.replace(Some((now, cpu, frames))) {
+                    let seconds = now.duration_since(start).as_secs_f64();
+                    println!(
+                        "SAMPLE {} {:.6} {:.6} {}",
+                        if i == phase_len { 0 } else { 150 },
+                        seconds,
+                        (cpu - previous) as f64 / 1e7 / seconds,
+                        frames - first
+                    );
+                }
+                if i == 2 * phase_len {
+                    unsafe {
+                        timer.as_ref().invalidate();
+                    }
+                    let s = v.state.borrow();
+                    assert_eq!(s.session.record.total(), if viewer { 0 } else { i as u64 });
+                    assert_eq!(s.kps.count() == 0, viewer);
+                    assert_eq!(v.kps_view.isHidden(), hidden);
+                    assert!(frames > 0);
+                    println!("TOTAL {}", s.session.record.total());
+                    std::process::exit(0);
+                }
+            }
             if i == 0 || i == phase_len {
                 v.state.borrow_mut().layout.style.fade_ms = Some(if i == 0 { 0 } else { 150 });
                 println!("LOAD {i} frames={}", FRAMES.get());
@@ -260,6 +316,9 @@ fn measure_load(
             send(key);
             send(key + 4);
             step.set(i + 1);
+            if compare {
+                return;
+            }
             if (i + 1).is_multiple_of(rate * 5) || i + 1 == phase_len * 2 {
                 let s = v.state.borrow();
                 println!(
@@ -348,4 +407,51 @@ fn measure_load(
     }
     app.run();
     Err("Benchmark interrupted")
+}
+
+#[cfg(feature = "latency-check")]
+fn process_time() -> u64 {
+    unsafe extern "C" {
+        fn clock_gettime_nsec_np(clock_id: i32) -> u64;
+    }
+    // macOS _time.h의 CLOCK_PROCESS_CPUTIME_ID로 프로세스 전체 CPU 시간 측정
+    unsafe { clock_gettime_nsec_np(12) }
+}
+
+#[test]
+#[ignore = "release viewer comparison"]
+fn viewer_input_cost() {
+    use std::hint::black_box;
+    // 렌더링과 OS 호출을 제외한 입력 경로만 비교. 100 KPS로 한 시간에 해당하는 합성 시각 사용
+    const PRESSES: u64 = 360_000;
+    let mut presets = Presets::default();
+    builtins::install(&mut presets);
+    presets.active = "MacBook".into();
+    for run in 0..10 {
+        for stopped in [run % 2 == 0, run % 2 != 0] {
+            let mut s = State::new(presets.clone());
+            s.session.stopped = stopped;
+            s.layout.kps = false;
+            s.layout.counts = false;
+            s.resume(Duration::ZERO);
+            let start = Instant::now();
+            for i in 0..PRESSES {
+                let code = [2, 3, 38, 40][i as usize % 4];
+                let now = Duration::from_millis(i * 10);
+                for down in [true, true, false] {
+                    black_box(s.input(black_box(code), down, now));
+                }
+            }
+            let ns = start.elapsed().as_nanos() as f64 / PRESSES as f64;
+            s.session.pause(Duration::from_secs(3600));
+            assert_eq!(s.session.record.total(), if stopped { 0 } else { PRESSES });
+            let bytes = if stopped {
+                0
+            } else {
+                serde_json::to_vec(&s.session.record).unwrap().len()
+            };
+            let mode = if stopped { "viewer" } else { "hidden" };
+            println!("INPUT {},{mode},{ns:.3},{bytes}", run + 1);
+        }
+    }
 }

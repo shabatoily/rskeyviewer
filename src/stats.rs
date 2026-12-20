@@ -4,9 +4,12 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+pub const HISTORY_SECONDS: u64 = 60;
+pub const KEYBOARD_TOTAL: u16 = u16::MAX - 1;
+
 // 초별 누적값으로 저장해 긴 구간도 두 번의 이진 탐색으로 집계
-#[derive(Default, Serialize, Deserialize)]
-pub struct Series(Vec<(u64, u64)>);
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Series(pub(crate) Vec<(u64, u64)>);
 impl Series {
     fn push(&mut self, sec: u64) {
         let next = self.total() + 1;
@@ -26,17 +29,19 @@ impl Series {
         self.before(end) - self.before(start)
     }
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Record {
     pub started_ms: u64,
     pub preset: String,
     pub elapsed: Duration,
+    #[serde(skip)]
+    pub saved: Option<u64>,
     #[serde(flatten)]
     keyboard: Counts,
     #[serde(default)]
     mouse: Counts,
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Counts {
     #[serde(deserialize_with = "read_keys")]
     keys: BTreeMap<u16, Series>,
@@ -52,12 +57,44 @@ impl Default for Record {
                 .as_millis() as u64,
             preset: "Default".into(),
             elapsed: Duration::ZERO,
+            saved: None,
             keyboard: Counts::default(),
             mouse: Counts::default(),
         }
     }
 }
 impl Record {
+    pub(crate) fn series_mut(&mut self) -> impl Iterator<Item = (u16, &mut Series)> {
+        // 집계용 슬롯은 키 코드 및 마우스 버튼 범위와 독립적으로 유지
+        let all = KEYBOARD_TOTAL;
+        self.keyboard
+            .keys
+            .iter_mut()
+            .chain(self.mouse.keys.iter_mut())
+            .map(|(&code, s)| (code, s))
+            .chain([
+                (all, &mut self.keyboard.all),
+                (all + 1, &mut self.mouse.all),
+            ])
+    }
+
+    pub fn checkpointed(&mut self, second: u64) {
+        self.saved = Some(second);
+        let from = self.retained_from();
+        for (_, series) in self.series_mut() {
+            // 화면에 남길 최근 구간과 마지막 초의 증가량·최고값 계산에 필요한 직전 누적값 보존
+            let n = series.0.partition_point(|p| p.0 < from).saturating_sub(2);
+            if n > 0 {
+                series.0.drain(..n);
+                if series.0.capacity() > 256 {
+                    series.0.shrink_to(128);
+                }
+            }
+        }
+    }
+    pub fn retained_from(&self) -> u64 {
+        self.saved.unwrap_or(0).saturating_sub(HISTORY_SECONDS)
+    }
     pub fn counts(&self, mouse: bool) -> &Counts {
         if mouse { &self.mouse } else { &self.keyboard }
     }
@@ -80,6 +117,37 @@ impl Record {
     pub fn register(&mut self, code: u16) {
         self.for_code(code).keys.entry(code).or_default();
     }
+    pub fn metadata_valid(&self) -> bool {
+        [&self.keyboard, &self.mouse].into_iter().all(|counts| {
+            counts.all.0.is_empty()
+                && counts.keys.values().all(|s| s.0.is_empty())
+                && counts
+                    .peak
+                    .is_none_or(|(sec, _)| sec < self.elapsed.as_secs())
+        }) && self.keyboard.keys.keys().all(|&c| c < crate::layout::MOUSE)
+            && self
+                .mouse
+                .keys
+                .keys()
+                .all(|&c| (crate::layout::MOUSE..crate::layout::INPUTS as u16).contains(&c))
+    }
+    pub fn valid_tail(&self) -> bool {
+        [&self.keyboard, &self.mouse].into_iter().all(|counts| {
+            counts
+                .keys
+                .values()
+                .try_fold(0u64, |acc, s| acc.checked_add(s.total()))
+                == Some(counts.total())
+                && (self.retained_from()..=self.elapsed.as_secs()).all(|sec| {
+                    counts
+                        .keys
+                        .values()
+                        .map(|s| s.range(sec, sec + 1))
+                        .sum::<u64>()
+                        == counts.at(sec)
+                })
+        })
+    }
     pub fn valid(&self) -> bool {
         self.keyboard.valid(self.elapsed, 0..crate::layout::MOUSE)
             && self.mouse.valid(
@@ -96,10 +164,30 @@ impl Counts {
         self.all.range(sec, sec + 1)
     }
     pub fn frequency(&self, start: u64, end: u64) -> Vec<(u16, u64)> {
+        self.frequency_with(start, end, 0, None)
+    }
+    pub fn frequency_with(
+        &self,
+        start: u64,
+        end: u64,
+        from: u64,
+        older: Option<&Self>,
+    ) -> Vec<(u16, u64)> {
         let mut rows: Vec<_> = self
             .keys
             .iter()
-            .map(|(&k, s)| (k, s.range(start, end)))
+            .map(|(&k, s)| {
+                let before = |bound| {
+                    if bound < from {
+                        older
+                            .and_then(|c| c.keys.get(&k))
+                            .map_or(0, |old| old.before(bound))
+                    } else {
+                        s.before(bound)
+                    }
+                };
+                (k, before(end).saturating_sub(before(start)))
+            })
             .collect();
         rows.sort_by_key(|r| std::cmp::Reverse(r.1));
         rows

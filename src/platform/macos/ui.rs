@@ -108,7 +108,10 @@ define_class!(
         }
         #[unsafe(method(flagsChanged:))]
         fn flags(&self,event:&NSEvent){
-            if held(event.keyCode()){self.register(event.keyCode())}
+            let code = event.keyCode();
+            if modifier_down(code, event.modifierFlags().bits() as u64) {
+                self.register(code)
+            }
         }
     }
 );
@@ -128,7 +131,7 @@ impl Canvas {
             if code >= MOUSE || labels::name(code).is_empty() {
                 e.message = "Unsupported key".into()
             } else {
-                match layout.add(code) {
+                match layout.add_sized(code, builtins::key_size(code)) {
                     Ok(i) => {
                         e.selected = Some(i);
                         e.message.clear()

@@ -18,6 +18,13 @@ pub(super) fn run(mtm: MainThreadMarker) -> Result<(), &'static str> {
     let app = NSApplication::sharedApplication(mtm);
     let mut args = std::env::args().skip(2);
     let mode = args.next().unwrap_or_default();
+    let mut args = args.peekable();
+    let comparison = match args.peek().map(String::as_str) {
+        Some("visible" | "hidden" | "viewer") if matches!(mode.as_str(), "normal" | "heavy") => {
+            args.next()
+        }
+        _ => None,
+    };
     let quick = match args.next().as_deref() {
         None => false,
         Some("--quick") => true,
@@ -27,6 +34,9 @@ pub(super) fn run(mtm: MainThreadMarker) -> Result<(), &'static str> {
         return Err("Unexpected benchmark argument");
     }
     let mut presets = Presets::default();
+    if mode == "history" {
+        return check_history(mtm, &app, presets);
+    }
     let rate = match mode.as_str() {
         "" | "macbook" => None,
         "heavy" => Some(100),
@@ -120,23 +130,30 @@ pub(super) fn run(mtm: MainThreadMarker) -> Result<(), &'static str> {
         });
     }
     if let Some(rate) = rate {
-        return measure_load(&app, rate, quick, codes, move |index| {
-            let (kind, event) = &events[index];
-            // 합성 이벤트는 앱 내부 콜백에만 전달하며 시스템 입력 큐에는 게시하지 않음
-            unsafe {
-                let callback = if codes[index % 4] >= MOUSE {
-                    mouse::on_mouse
-                } else {
-                    on_event
-                };
-                callback(
-                    std::ptr::null_mut(),
-                    *kind,
-                    NonNull::from(&**event),
-                    std::ptr::null_mut(),
-                );
-            }
-        });
+        return measure_load(
+            &app,
+            rate,
+            quick,
+            codes,
+            comparison.as_deref(),
+            move |index| {
+                let (kind, event) = &events[index];
+                // 합성 이벤트는 앱 내부 콜백에만 전달하며 시스템 입력 큐에는 게시하지 않음
+                unsafe {
+                    let callback = if codes[index % 4] >= MOUSE {
+                        mouse::on_mouse
+                    } else {
+                        on_event
+                    };
+                    callback(
+                        std::ptr::null_mut(),
+                        *kind,
+                        NonNull::from(&**event),
+                        std::ptr::null_mut(),
+                    );
+                }
+            },
+        );
     }
     with_view(|v| {
         v.configure();
@@ -221,9 +238,14 @@ fn measure_load(
     rate: usize,
     quick: bool,
     codes: [u16; 4],
+    comparison: Option<&str>,
     send: impl Fn(usize) + 'static,
 ) -> Result<(), &'static str> {
-    let idle_secs = if quick {
+    let hidden = matches!(comparison, Some("hidden" | "viewer"));
+    let viewer = comparison == Some("viewer");
+    let idle_secs = if comparison.is_some() {
+        1.
+    } else if quick {
         2.
     } else if rate == 100 {
         60.
@@ -231,7 +253,9 @@ fn measure_load(
         3.
     };
     let phase_len = rate
-        * if quick {
+        * if comparison.is_some() {
+            6
+        } else if quick {
             2
         } else if rate == 100 {
             30
@@ -239,6 +263,12 @@ fn measure_load(
             15
         };
     with_view(|v| {
+        if hidden {
+            let mut s = v.state.borrow_mut();
+            s.layout.counts = false;
+            s.layout.kps = false;
+            s.session.stopped = viewer;
+        }
         v.configure();
         v.window.setIgnoresMouseEvents(true);
         v.window.setLevel(NSNormalWindowLevel);
@@ -247,9 +277,38 @@ fn measure_load(
         v.state.borrow_mut().resume(v.start.elapsed());
     });
     let step = Cell::new(0usize);
+    let baseline = Cell::new(None::<(Instant, u64, u64)>);
+    let compare = comparison.is_some();
     let load = RcBlock::new(move |timer: NonNull<NSTimer>| {
         with_view(|v| {
             let i = step.get();
+            if compare && i.is_multiple_of(phase_len) {
+                let now = Instant::now();
+                let cpu = process_time();
+                let frames = FRAMES.get();
+                if let Some((start, previous, first)) = baseline.replace(Some((now, cpu, frames))) {
+                    let seconds = now.duration_since(start).as_secs_f64();
+                    println!(
+                        "SAMPLE {} {:.6} {:.6} {}",
+                        if i == phase_len { 0 } else { 150 },
+                        seconds,
+                        (cpu - previous) as f64 / 1e7 / seconds,
+                        frames - first
+                    );
+                }
+                if i == 2 * phase_len {
+                    unsafe {
+                        timer.as_ref().invalidate();
+                    }
+                    let s = v.state.borrow();
+                    assert_eq!(s.session.record.total(), if viewer { 0 } else { i as u64 });
+                    assert_eq!(s.kps.count() == 0, viewer);
+                    assert_eq!(v.kps_view.isHidden(), hidden);
+                    assert!(frames > 0);
+                    println!("TOTAL {}", s.session.record.total());
+                    std::process::exit(0);
+                }
+            }
             if i == 0 || i == phase_len {
                 v.state.borrow_mut().layout.style.fade_ms = Some(if i == 0 { 0 } else { 150 });
                 println!("LOAD {i} frames={}", FRAMES.get());
@@ -260,6 +319,9 @@ fn measure_load(
             send(key);
             send(key + 4);
             step.set(i + 1);
+            if compare {
+                return;
+            }
             if (i + 1).is_multiple_of(rate * 5) || i + 1 == phase_len * 2 {
                 let s = v.state.borrow();
                 println!(
@@ -348,4 +410,121 @@ fn measure_load(
     }
     app.run();
     Err("Benchmark interrupted")
+}
+
+#[cfg(feature = "latency-check")]
+fn process_time() -> u64 {
+    unsafe extern "C" {
+        fn clock_gettime_nsec_np(clock_id: i32) -> u64;
+    }
+    // macOS _time.h의 CLOCK_PROCESS_CPUTIME_ID로 프로세스 전체 CPU 시간 측정
+    unsafe { clock_gettime_nsec_np(12) }
+}
+
+#[test]
+#[ignore = "release viewer comparison"]
+fn viewer_input_cost() {
+    use std::hint::black_box;
+    // 렌더링과 OS 호출을 제외한 입력 경로만 비교. 100 KPS로 한 시간에 해당하는 합성 시각 사용
+    const PRESSES: u64 = 360_000;
+    let mut presets = Presets::default();
+    builtins::install(&mut presets);
+    presets.active = "MacBook".into();
+    for run in 0..10 {
+        for stopped in [run % 2 == 0, run % 2 != 0] {
+            let mut s = State::new(presets.clone());
+            s.session.stopped = stopped;
+            s.layout.kps = false;
+            s.layout.counts = false;
+            s.resume(Duration::ZERO);
+            let start = Instant::now();
+            for i in 0..PRESSES {
+                let code = [2, 3, 38, 40][i as usize % 4];
+                let now = Duration::from_millis(i * 10);
+                for down in [true, true, false] {
+                    black_box(s.input(black_box(code), down, now));
+                }
+            }
+            let ns = start.elapsed().as_nanos() as f64 / PRESSES as f64;
+            s.session.pause(Duration::from_secs(3600));
+            assert_eq!(s.session.record.total(), if stopped { 0 } else { PRESSES });
+            let bytes = if stopped {
+                0
+            } else {
+                serde_json::to_vec(&s.session.record).unwrap().len()
+            };
+            let mode = if stopped { "viewer" } else { "hidden" };
+            println!("INPUT {},{mode},{ns:.3},{bytes}", run + 1);
+        }
+    }
+}
+
+#[cfg(feature = "latency-check")]
+fn check_history(
+    mtm: MainThreadMarker,
+    app: &NSApplication,
+    mut presets: Presets,
+) -> Result<(), &'static str> {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("rskey-timer-{}", std::process::id()));
+    fs::create_dir(&root).map_err(|_| "Cannot create history test directory")?;
+    let dir = root.join("sessions");
+    builtins::install(&mut presets);
+    presets.active = "WASD + Mouse".into();
+    Viewer::install(mtm, None, root.join("settings.json"), presets)?;
+    with_view(|v| {
+        let mut s = v.state.borrow_mut();
+        let now = v.start.elapsed();
+        s.resume(now);
+        for code in [13, MOUSE] {
+            assert!(s.input(code, true, now));
+            assert!(s.input(code, false, now));
+        }
+        drop(s);
+        v.schedule_checkpoint(60.);
+    });
+    let phase = Cell::new(false);
+    let check = RcBlock::new(move |_: NonNull<NSTimer>| {
+        with_view(|v| {
+            assert!(
+                v.start.elapsed() < Duration::from_secs(80),
+                "History timer timed out"
+            );
+            if v.history.busy.get() {
+                return;
+            }
+            if !phase.get() {
+                if v.state.borrow().session.record.saved.is_none() {
+                    return;
+                }
+                let files = storage::list(&dir).unwrap();
+                assert_eq!(files.len(), 1);
+                assert_eq!(storage::read(&files[0]).unwrap().total(), 2);
+                println!(
+                    "Checkpoint saved after {:.2}s",
+                    v.start.elapsed().as_secs_f64()
+                );
+                assert!(v.state.borrow_mut().input(MOUSE, true, v.start.elapsed()));
+                phase.set(true);
+                v.finish(false);
+                return;
+            }
+            let files = storage::list(&dir).unwrap();
+            assert_eq!(files.len(), 1);
+            let r = storage::read(&files[0]).unwrap();
+            assert_eq!(r.count(13), 1);
+            assert_eq!(r.count(MOUSE), 2);
+            fs::remove_file(dir.join("history.redb")).unwrap();
+            fs::remove_dir(&dir).unwrap();
+            fs::remove_dir(&root).unwrap();
+            println!("End session: 1 session, 1 key, 2 clicks");
+            std::process::exit(0);
+        })
+    });
+    // 메인 런 루프에서 임시 DB 저장 결과만 확인. 실제 입력 탭과 사용자 설정은 사용하지 않음
+    unsafe {
+        NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.25, true, &check);
+    }
+    app.run();
+    Err("History check interrupted")
 }

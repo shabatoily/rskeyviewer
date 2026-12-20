@@ -70,26 +70,47 @@ impl Layout {
         self.cps && self.has_mouse()
     }
     pub fn add(&mut self, code: u16) -> Result<usize, &'static str> {
+        self.add_sized(code, (56, 48))
+    }
+    pub fn add_sized(&mut self, code: u16, (w, h): (i32, i32)) -> Result<usize, &'static str> {
         if self.tiles.iter().any(|t| t.code == code) {
             return Err("Already registered");
         }
-        for y in (0..=HEIGHT - 56).step_by(56) {
-            for x in (0..=WIDTH - 56).step_by(64) {
-                if self
-                    .tiles
-                    .iter()
-                    .all(|t| x + 56 <= t.x || y + 48 <= t.y || x >= t.x + t.w || y >= t.y + t.h)
-                {
-                    let index = self.tiles.len();
-                    self.tiles.push(Tile {
-                        style: Style::default(),
-                        code,
-                        x,
-                        y,
-                        w: 56,
-                        h: 48,
-                    });
-                    return Ok(index);
+        // 크기가 다른 타일의 오른쪽·아래 경계부터 탐색. 여백을 둘 수 없을 때만 맞닿는 배치 허용
+        for gap in [8, 0] {
+            let candidates = |edge: fn(&Tile) -> i32| {
+                let mut positions = vec![0];
+                positions.extend(self.tiles.iter().map(|t| edge(t) + gap));
+                positions.sort_unstable();
+                positions.dedup();
+                positions
+            };
+            let xs = candidates(|t| t.x + t.w);
+            for y in candidates(|t| t.y + t.h) {
+                if y + h > HEIGHT {
+                    break;
+                }
+                for &x in &xs {
+                    if x + w > WIDTH {
+                        break;
+                    }
+                    if self.tiles.iter().all(|t| {
+                        x + w + gap <= t.x
+                            || y + h + gap <= t.y
+                            || x >= t.x + t.w + gap
+                            || y >= t.y + t.h + gap
+                    }) {
+                        let index = self.tiles.len();
+                        self.tiles.push(Tile {
+                            style: Style::default(),
+                            code,
+                            x,
+                            y,
+                            w,
+                            h,
+                        });
+                        return Ok(index);
+                    }
                 }
             }
         }
@@ -129,6 +150,15 @@ mod tests {
         l.tiles[0].drag(999, -200, true, false);
         assert_eq!(l.tiles[0].w, WIDTH - 72);
         assert_eq!(l.tiles[0].h, 24);
+    }
+    #[test]
+    fn exact_fit_after_resize() {
+        let mut layout = Layout::default();
+        layout.add_sized(0, (WIDTH - 286, HEIGHT)).unwrap();
+        assert!(layout.add_sized(1, (287, 56)).is_err());
+        let i = layout.add_sized(49, (286, 56)).unwrap();
+        assert_eq!(layout.tiles[i].x, WIDTH - 286);
+        layout.validate().unwrap();
     }
     #[test]
     fn restore_and_validate() {

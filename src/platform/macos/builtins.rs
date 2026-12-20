@@ -68,22 +68,29 @@ fn tile(code: u16, x: i32, y: i32, w: i32, h: i32) -> Tile {
     }
 }
 
+pub(super) fn key_size(code: u16) -> (i32, i32) {
+    if (123..=126).contains(&code) {
+        return (48, 24);
+    }
+    // ANSI 배열의 1/4 키 단위 폭에서 키 사이 간격 8을 제외
+    let units = match code {
+        53 | 48 | 42 => 6,
+        51 => 8,
+        57 => 7,
+        36 | 56 => 9,
+        60 => 11,
+        55 | 54 | 61 => 5,
+        49 => 21,
+        _ => 4,
+    };
+    (units * 14 - 8, 56)
+}
+
 fn row(layout: &mut Layout, mut x: i32, y: i32, codes: &[u16]) {
     for &code in codes {
-        // ANSI 배열의 1/4 키 단위 폭. 각 키 오른쪽에 8단위 간격 확보
-        let units = match code {
-            53 | 48 | 42 => 6,
-            51 => 8,
-            57 => 7,
-            36 | 56 => 9,
-            60 => 11,
-            55 | 54 | 61 => 5,
-            49 => 21,
-            _ => 4,
-        };
-        let pitch = units * 14;
-        layout.tiles.push(tile(code, x, y, pitch - 8, 56));
-        x += pitch;
+        let (w, h) = key_size(code);
+        layout.tiles.push(tile(code, x, y, w, h));
+        x += w + 8;
     }
 }
 
@@ -129,7 +136,7 @@ fn macbook() -> Layout {
         (125, 728, 352),
         (124, 784, 352),
     ] {
-        layout.tiles.push(tile(code, x, y, 48, 24));
+        row(&mut layout, x, y, &[code]);
     }
     layout
 }
@@ -138,6 +145,29 @@ fn macbook() -> Layout {
 mod tests {
     use super::*;
 
+    #[test]
+    fn added_keys_match_macbook_and_remain_resizable() {
+        let mut layout = Layout::default();
+        for t in macbook().tiles {
+            let i = layout.add_sized(t.code, key_size(t.code)).unwrap();
+            let added = &layout.tiles[i];
+            assert_eq!((added.w, added.h), (t.w, t.h));
+            assert!(
+                layout.tiles[..i]
+                    .iter()
+                    .all(|other| other.x + other.w <= added.x
+                        || added.x + added.w <= other.x
+                        || other.y + other.h <= added.y
+                        || added.y + added.h <= other.y)
+            );
+        }
+        layout.validate().unwrap();
+        let space = layout.tiles.iter_mut().find(|t| t.code == 49).unwrap();
+        assert_eq!((space.w, space.h), (286, 56));
+        space.drag(-83, -11, true, false);
+        assert_eq!((space.w, space.h), (203, 45));
+        assert_eq!(key_size(49), (286, 56));
+    }
     #[test]
     fn first_run_layouts_fit_without_overlap() {
         let path = std::env::temp_dir().join(format!("rskey-new-{}.json", std::process::id()));

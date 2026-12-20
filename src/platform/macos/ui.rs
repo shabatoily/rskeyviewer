@@ -131,7 +131,7 @@ impl Canvas {
             if code >= MOUSE || labels::name(code).is_empty() {
                 e.message = "Unsupported key".into()
             } else {
-                match layout.add(code) {
+                match layout.add_sized(code, builtins::key_size(code)) {
                     Ok(i) => {
                         e.selected = Some(i);
                         e.message.clear()

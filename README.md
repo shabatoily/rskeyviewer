@@ -2,9 +2,30 @@
 
 macOS용 Rust 네이티브 키뷰어. 선택한 키와 마우스 버튼의 눌림 상태, 누적 횟수와 최근 1초 입력 수(KPS·CPS) 표시.
 
-[기능 명세](docs/FEATURES.md) · [UI/UX](docs/UI-UX.md) · [Rust 모듈 구조](docs/ARCHITECTURE.md#현재-rust-코드-구조) · [개발 로드맵](docs/ROADMAP.md) · [남은 작업](docs/TODO.md) · [테스트 및 배포 설계](docs/RELEASE.md)
+[기능 명세](docs/FEATURES.md) · [UI/UX](docs/UI-UX.md) · [Rust 모듈 구조](docs/ARCHITECTURE.md#현재-rust-코드-구조) · [개발 로드맵](docs/ROADMAP.md) · [남은 작업](docs/TODO.md) · [테스트 및 배포](docs/RELEASE.md)
 
-## 실행
+## macOS 설치
+
+[GitHub Releases](https://github.com/shabatoily/rskeyviewer/releases)에 첫 바이너리 게시 후 사용 가능. Apple Silicon·Intel 자동 선택, SHA-256 확인 후 설치. Rust 설치 불필요.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/shabatoily/rskeyviewer/main/install.sh -o install.sh
+sh install.sh
+rskeyviewer
+```
+
+- 최신 공개 버전 설치·업데이트는 `sh install.sh`, 버전 지정은 `sh install.sh v0.1.0`
+- 현재 사용자 `PATH`에서 쓰기 가능한 표준 경로 우선 사용. 설치 경로 지정 예시 `INSTALL_DIR="$HOME/.local/bin" sh install.sh`
+- 적절한 경로가 없으면 `~/.local/bin` 사용. 이 경로가 `PATH`에 없으면 `~/.zshrc`에 아래 한 줄을 추가하고 새 터미널에서 실행
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+- 설치 경로 확인은 `command -v rskeyviewer`. 스크립트에서 관리자 권한 요청 및 셸 설정 파일 수정 없음
+- Developer ID 서명 및 공증 미적용. macOS 보안 정책에 따라 실행이 제한될 수 있음
+
+## 소스에서 실행
 
 macOS에서 Rust 2024 에디션 지원 도구와 Xcode Command Line Tools 필요.
 

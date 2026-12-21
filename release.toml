@@ -1,0 +1,5 @@
+publish = false
+push = false
+tag-name = "v{{version}}"
+tag-message = "Release {{tag_name}}"
+allow-branch = ["chore/release-*", "main"]

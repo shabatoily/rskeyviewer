@@ -1,13 +1,13 @@
-# GitHub Actions 테스트와 릴리즈 설계
+# GitHub Actions 테스트와 릴리즈
 
-> 구현 전 설계안. 현재 [Cargo.toml](../Cargo.toml)의 버전은 `0.1.0`. 첫 릴리즈 후보 태그는 `v0.1.0`.
+> 워크플로 병합 후 적용. 현재 [Cargo.toml](../Cargo.toml)의 버전은 `0.1.0`. 첫 릴리즈 후보 태그는 `v0.1.0`.
 
 ## 1. 배포 흐름
 
-| 이벤트 | 예정 파일 | 실행 결과 |
+| 이벤트 | 워크플로 | 실행 결과 |
 | --- | --- | --- |
-| `main`에 PR 병합 | `.github/workflows/ci.yml` | 병합된 커밋 테스트 및 빌드 |
-| 새 버전 태그 푸시 | `.github/workflows/release.yml` | 태그 검증 → 테스트 → 아키텍처별 빌드 → GitHub Release 게시 |
+| `main`에 PR 병합 | [ci.yml](../.github/workflows/ci.yml) | 병합된 커밋 테스트 및 빌드 |
+| 새 버전 태그 푸시 | [release.yml](../.github/workflows/release.yml) | 태그 검증 → 테스트 → 아키텍처별 빌드 → GitHub Release 게시 |
 
 - 병합 검증은 [push 이벤트](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push)의 `branches: [main]` 사용. 병합 방식과 관계없이 반영된 커밋 검사. 직접 푸시도 검사 대상이며 브랜치 보호 규칙으로 제한 권장
 - `main` 병합만으로 버전 변경이나 릴리즈 생성 없음. 배포 시점은 관리자가 태그로 결정
@@ -41,6 +41,7 @@ cargo check --locked
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked
 cargo build --release --locked
+bash tests/install.sh
 ```
 
 - `macos-15`에서 공통 검증 실행. 하나라도 실패하면 후속 게시 중단
@@ -53,7 +54,7 @@ cargo build --release --locked
 2. 버전 규칙 확인 후 공통 검증 실행. 같은 태그의 게시 완료 릴리즈가 있으면 덮어쓰기 금지
 3. 아래 두 러너에서 동일 커밋을 체크아웃하고 `cargo test --locked --target <target>` 및 `cargo build --release --locked --target <target>` 실행
 4. `target/<target>/release/rskeyviewer`의 실행 권한과 `lipo -archs` 결과 확인. 실행 권한 보존을 위해 단일 실행 파일을 `tar.gz`로 압축해 각각 별도 Actions 아티팩트로 전달
-5. 게시 작업에서 두 압축 파일의 이름·내용 확인 후 `shasum -a 256`으로 `SHA256SUMS` 생성. 두 빌드가 모두 성공한 경우에만 세 파일을 같은 릴리즈에 첨부
+5. 게시 작업에서 두 압축 파일의 이름·내용 확인 후 `sha256sum`으로 `SHA256SUMS` 생성. 두 빌드가 모두 성공한 경우에만 세 파일을 같은 릴리즈에 첨부
 
 | 대상 | 러너 | Rust target | 첫 릴리즈 첨부 파일 예시 |
 | --- | --- | --- | --- |
@@ -67,7 +68,7 @@ cargo build --release --locked
 - 기본 `GITHUB_TOKEN` 권한은 `contents: read`. 게시 작업에만 `contents: write` 부여. 저장소의 `v*` 태그 생성·수정·삭제 권한은 릴리즈 담당자로 제한 권장
 - 태그별 동시 실행 한 건으로 제한. 게시 직전 원격 태그의 커밋과 빌드 SHA 재확인
 - [GitHub CLI](https://cli.github.com/manual/gh_release_create)의 `gh release create`에 `--verify-tag`, `--generate-notes`, `--draft` 사용. 초안에 바이너리 두 개와 체크섬 파일이 모두 있는지 확인 후 공개
-- 릴리즈 노트에 대상 CPU별 파일 선택 방법, 체크섬 확인, 압축 해제 및 `./rskeyviewer` 실행, [첫 실행 권한](../README.md#실행), 호환성 변경 사항 포함
+- 릴리즈 노트에 대상 CPU별 파일 선택 방법, 체크섬 확인, 압축 해제 및 `./rskeyviewer` 실행, [첫 실행 권한](../README.md#소스에서-실행), 호환성 변경 사항 포함
 - 러너·네트워크 장애는 같은 실행 재시도. 미완성 초안이 남으면 태그와 첨부 상태를 확인하고 해당 초안만 정리한 뒤 재실행
 - 코드 수정이 필요하면 새 버전과 태그로 재배포. 공개 태그 이동 및 기존 첨부 파일 교체 금지
 
@@ -82,7 +83,7 @@ cargo install cargo-release --version 1.1.2 --locked
 cargo release --version
 ```
 
-구현 시 저장소 루트에 추가할 `release.toml` 설정안. crates.io 게시와 브랜치 자동 푸시 비활성화.
+저장소 루트의 [release.toml](../release.toml) 설정. crates.io 게시와 브랜치 자동 푸시 비활성화.
 
 ```toml
 publish = false
@@ -136,7 +137,16 @@ git rev-parse HEAD 'v0.1.0^{commit}'
 git push origin refs/tags/v0.1.0
 ```
 
-### 구현 완료 기준
+## 7. 바이너리 설치
+
+[install.sh](../install.sh)는 공개 릴리즈에 인증 없이 접근 가능한 경우 사용. [사용자 설치 방법](../README.md#macos-설치) 참조.
+
+- 최신 릴리즈의 `SHA256SUMS`에서 CPU별 파일명과 태그를 읽고 해당 버전의 고정 URL로 다운로드. Rosetta 터미널에서도 Apple Silicon 선택
+- 설치 위치는 `INSTALL_DIR` 절대 경로 우선. 미지정 시 `~/.local/bin`, `~/bin`, `/usr/local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin` 순으로 현재 PATH에 포함된 쓰기 가능한 디렉터리 탐색. 없으면 `~/.local/bin` 생성
+- 체크섬과 압축 파일 구성을 확인한 뒤 같은 디렉터리에서 실행 파일 교체. 기존 심볼릭 링크·디렉터리 교체 거부. 체크섬은 전송 오류 검사용으로 서명 검증과 별개
+- [설치 테스트](../tests/install.sh)는 가상 다운로드 응답 사용. 실제 GitHub 배포 후 다운로드 검증 별도 진행
+
+## 8. 배포 검증 체크리스트
 
 - [ ] `main` 병합 시 테스트 실행, 태그 없이는 릴리즈 미생성
 - [ ] 잘못된 태그 형식, 버전 불일치, `main` 외부 커밋은 게시 전 차단

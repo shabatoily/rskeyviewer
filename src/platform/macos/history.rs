@@ -1,4 +1,5 @@
-use super::ui::{fill, rect, text};
+use super::render::{fill, text};
+use super::ui::rect;
 use super::*;
 use crate::stats::Record;
 use dispatch2::DispatchQueue;

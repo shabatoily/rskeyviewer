@@ -1,6 +1,7 @@
+use super::render::{TileCache, fill, text};
 use super::*;
 use crate::layout::{HEIGHT, WIDTH};
-use objc2::{AnyThread, runtime::AnyObject, sel};
+use objc2::{runtime::AnyObject, sel};
 const BAR: i32 = 56;
 const PANEL_X: i32 = WIDTH + 24;
 const PANEL_WIDTH: i32 = 288;
@@ -366,6 +367,8 @@ impl Viewer {
     pub(super) fn configure(&self) {
         self.update_mouse();
         self.kps_at.set(None);
+        self.displayed_kps.reset_deadline();
+        self.displayed_cps.reset_deadline();
         self.pending.borrow_mut().clear();
         self.schedule();
         let s = self.state.borrow();
@@ -461,118 +464,6 @@ impl Viewer {
         self.redraw()
     }
 }
-pub(super) fn text(value: &str, area: NSRect, size: f64, color: &NSColor) {
-    TextLayout::new(value, area, size, "System", color).draw(area)
-}
-
-struct TextLayout {
-    string: Retained<NSAttributedString>,
-    dim: NSSize,
-}
-
-impl TextLayout {
-    fn new(value: &str, area: NSRect, size: f64, name: &str, color: &NSColor) -> Self {
-        let string = NSString::from_str(value);
-        let mut size = size.min(area.size.height * 0.8);
-        loop {
-            let font = if name == "System" {
-                None
-            } else {
-                NSFont::fontWithName_size(&NSString::from_str(name), size)
-            }
-            .unwrap_or_else(|| NSFont::boldSystemFontOfSize(size));
-            let styled = unsafe {
-                let attrs = NSDictionary::<NSString, AnyObject>::from_slices(
-                    &[NSFontAttributeName, NSForegroundColorAttributeName],
-                    &[&font, color],
-                );
-                NSAttributedString::initWithString_attributes(
-                    NSAttributedString::alloc(),
-                    &string,
-                    Some(&attrs),
-                )
-            };
-            let dim = styled.size();
-            if dim.width <= area.size.width || size <= 6. {
-                return Self {
-                    string: styled,
-                    dim,
-                };
-            }
-            size = (size * area.size.width / dim.width).floor().max(6.);
-        }
-    }
-    fn draw(&self, area: NSRect) {
-        self.string.drawAtPoint(NSPoint::new(
-            area.origin.x + (area.size.width - self.dim.width) * 0.5,
-            area.origin.y + (area.size.height - self.dim.height) * 0.5,
-        ));
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Content {
-    Label(u16),
-    Count(u64),
-}
-
-struct CachedText {
-    content: Content,
-    bounds: NSSize,
-    size: f64,
-    color: Retained<NSColor>,
-    name: &'static str,
-    layout: TextLayout,
-}
-
-#[derive(Default)]
-struct TextSlot(Option<CachedText>);
-
-impl TextSlot {
-    fn draw(
-        &mut self,
-        content: Content,
-        area: NSRect,
-        size: f64,
-        color: &Retained<NSColor>,
-        name: &'static str,
-    ) {
-        // 위치만 바뀌면 기존 문자열과 속성을 그대로 사용
-        if let Some(c) = &self.0
-            && c.content == content
-            && c.bounds == area.size
-            && c.size == size
-            && c.name == name
-            && c.color == *color
-        {
-            return c.layout.draw(area);
-        }
-        let layout = match content {
-            Content::Label(code) => TextLayout::new(labels::name(code), area, size, name, color),
-            Content::Count(n) => TextLayout::new(&n.to_string(), area, size, name, color),
-        };
-        layout.draw(area);
-        self.0 = Some(CachedText {
-            content,
-            bounds: area.size,
-            size,
-            color: color.clone(),
-            name,
-            layout,
-        });
-    }
-}
-
-#[derive(Default)]
-pub(super) struct TileText {
-    label: TextSlot,
-    count: TextSlot,
-}
-
-pub(super) fn fill(area: NSRect, color: &NSColor, r: f64) {
-    color.setFill();
-    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(area, r, r).fill();
-}
 // 키와 멀리 떨어진 KPS를 같은 레이어에서 갱신하면 중간 타일까지 다시 렌더링할 수 있음
 define_class!(
     #[unsafe(super(NSView))]
@@ -589,8 +480,8 @@ define_class!(
                 let area = self.bounds();
                 fill(area, &NSColor::darkGrayColor(), 6.);
                 let l=&v.state.borrow().layout;
-                if l.kps {text(&format!("{} KPS",v.displayed_kps.get()),rect(0,0,88,24),13.,&NSColor::whiteColor());}
-                if l.show_cps(){text(&format!("{} CPS",v.displayed_cps.get()),rect(if l.kps{88}else{0},0,88,24),13.,&NSColor::whiteColor());}
+                if l.kps { v.displayed_kps.draw(self, 0, "KPS"); }
+                if l.show_cps() { v.displayed_cps.draw(self, if l.kps {88} else {0}, "CPS"); }
             })
         }
     }
@@ -618,21 +509,57 @@ impl Viewer {
             return;
         }
         let key = if s.layout.kps {
-            s.kps.expire(now)
+            self.displayed_kps
+                .refresh(&mut s.kps, now, &self.kps_view, 0)
         } else {
             None
         };
-        let mouse = if cps { s.cps.expire(now) } else { None };
-        self.kps_at
-            .set(key.into_iter().chain(mouse).min().map(|delay| now + delay));
-        if cps && self.displayed_cps.replace(s.cps.count()) != s.cps.count() {
-            self.kps_view.setNeedsDisplay(true);
+        let mouse = if cps {
+            self.displayed_cps.refresh(
+                &mut s.cps,
+                now,
+                &self.kps_view,
+                if s.layout.kps { 88 } else { 0 },
+            )
+        } else {
+            None
+        };
+        self.kps_at.set(key.into_iter().chain(mouse).min());
+    }
+    pub(super) fn queue_key(&self, code: u16) {
+        #[cfg(feature = "latency-check")]
+        if matches!(
+            fade_probe::MODE.get(),
+            fade_probe::Mode::Standard
+                | fade_probe::Mode::Layers
+                | fade_probe::Mode::Reduced
+                | fade_probe::Mode::Reuse
+        ) {
+            return self.invalidate_key(code);
         }
-        if s.layout.kps && self.displayed_kps.replace(s.kps.count()) != s.kps.count() {
-            self.kps_view.setNeedsDisplay(true);
+        let mut keys = self.dirty_keys.borrow_mut();
+        if keys.contains(&code) {
+            return;
+        }
+        keys.push(code);
+        if keys.len() == 1 {
+            // 동기 렌더링 검사는 런 루프를 돌리지 않고 직접 비움
+            #[cfg(feature = "latency-check")]
+            if fade_probe::MODE.get() == fade_probe::Mode::Sync {
+                return;
+            }
+            dispatch2::DispatchQueue::main().exec_async(|| with_view(Viewer::flush_keys));
         }
     }
-    pub(super) fn invalidate_key(&self, code: u16) {
+
+    pub(super) fn flush_keys(&self) {
+        // 대기 중 레이아웃이 바뀔 수 있으므로 현재 인덱스로 영역을 다시 조회
+        for code in self.dirty_keys.borrow_mut().drain(..) {
+            self.invalidate_key(code);
+        }
+    }
+
+    fn invalidate_key(&self, code: u16) {
         let s = self.state.borrow();
         if let Some(i) = s.tile_index[code as usize] {
             let t = &s.layout.tiles[i];
@@ -706,8 +633,8 @@ impl Viewer {
         }
         let white = NSColor::whiteColor();
         let s = &mut *s;
-        let mut cache = self.text_cache.borrow_mut();
-        cache.resize_with(s.layout.tiles.len(), TileText::default);
+        let mut cache = self.tile_cache.borrow_mut();
+        cache.resize_with(s.layout.tiles.len(), || None);
         let mut preview_drawn = false;
         for (i, t) in s.layout.tiles.iter().enumerate() {
             let x = t.x + 12;
@@ -729,57 +656,36 @@ impl Viewer {
             let source = s.editor.as_ref().map_or(key, |e| &e.preview);
             let fade = t.style.fade_ms.or(s.layout.style.fade_ms).unwrap_or(0);
             let (amount, next) = source.intensity(now, fade);
+            let fading = amount < 1.;
+            // 기존 레이어 실험은 강조 중에도 다른 타일의 페이드와 함께 갱신
+            #[cfg(feature = "latency-check")]
+            let fading = fading || fade_probe::MODE.get() == fade_probe::Mode::Layers;
+            #[cfg(feature = "latency-check")]
+            let (amount, next) = match fade_probe::MODE.get() {
+                fade_probe::Mode::Reduced if amount > 0. && amount < 1. => (
+                    amount,
+                    Some(
+                        Duration::from_secs_f64(amount * f64::from(fade) / 1000.)
+                            .min(Duration::from_nanos(33_333_333)),
+                    ),
+                ),
+                fade_probe::Mode::Layers | fade_probe::Mode::Reuse => {
+                    fade_probe::update(i, amount, fade, s.session.record.count(t.code));
+                    (0., if amount == 1. { next } else { None })
+                }
+                _ => (amount, next),
+            };
             if let Some(delay) = next {
                 pending.push(Refresh {
                     at: now + delay,
                     area: a,
-                    fading: amount < 1.,
+                    fading,
                 })
             }
-            let style = t.style.resolve(&s.layout.style);
-            let fg = appearance::blend(style.foreground, amount);
-            let width = style.width.map(|v| f64::from(v.unwrap_or_default()));
-            let inset = (width[0] * (1. - amount) + width[1] * amount).round() as i32;
-            if inset > 0 {
-                fill(a, &appearance::blend(style.border, amount), 7.)
-            }
-            fill(
-                rect(x + inset, y + inset, t.w - inset * 2, t.h - inset * 2),
-                &appearance::blend(style.background, amount),
-                (7 - inset) as f64,
-            );
-            let (left, top) = (x + inset + 1, y + inset);
-            let (w, h) = (t.w - 2 * inset - 2, t.h - 2 * inset);
-            // 낮은 방향키는 위아래로 나누면 글자가 너무 작아지므로 좌우로 배치
-            let (label, count) = if !s.layout.counts {
-                (rect(left, top, w, h), None)
-            } else if t.h < 40 {
-                (
-                    rect(left, top, w / 2, h),
-                    Some(rect(left + w / 2, top, w - w / 2, h)),
-                )
-            } else {
-                let extra = (t.h / 3).clamp(16, 56);
-                (
-                    rect(left, top, w, h - extra),
-                    Some(rect(left, top + h - extra, w, extra)),
-                )
-            };
-            cache[i].label.draw(
-                Content::Label(t.code),
-                label,
-                f64::from(style.size[0].unwrap_or(20)),
-                &fg,
-                style.font_name(0),
-            );
-            if let Some(count) = count {
-                cache[i].count.draw(
-                    Content::Count(s.session.record.count(t.code)),
-                    count,
-                    f64::from(style.size[1].unwrap_or(12)),
-                    &fg,
-                    style.font_name(1),
-                );
+            TileCache::get(&mut cache[i], t, a, &s.layout).draw(amount, &s.session.record);
+            #[cfg(feature = "latency-check")]
+            if amount == 1. {
+                latency::highlight(t.code);
             }
             if selected {
                 fill(rect(x, y, t.w, 3), &NSColor::systemOrangeColor(), 1.);

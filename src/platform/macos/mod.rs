@@ -1,12 +1,15 @@
 mod appearance;
 mod builtins;
 use crate::presets::{Presets, Style};
+#[cfg(feature = "latency-check")]
+mod fade_probe;
 mod history;
 use crate::{stats::Session, storage};
 mod labels;
 #[cfg(any(test, feature = "latency-check"))]
 mod latency;
 mod mouse;
+mod render;
 mod ui;
 use crate::{
     keys::{Key, Kps},
@@ -200,11 +203,12 @@ struct Viewer {
     buttons: Vec<Retained<NSButton>>,
     kps_at: Cell<Option<Duration>>,
     kps_view: Retained<ui::KpsView>,
-    displayed_kps: Cell<usize>,
-    displayed_cps: Cell<usize>,
+    displayed_kps: render::Rate,
+    displayed_cps: render::Rate,
     timer: RefCell<Option<(Duration, Retained<NSTimer>)>>,
     pending: RefCell<Vec<Refresh>>,
-    text_cache: RefCell<Vec<ui::TileText>>,
+    dirty_keys: RefCell<Vec<u16>>,
+    tile_cache: RefCell<Vec<Option<render::TileCache>>>,
     path: PathBuf,
     history: history::History,
 }
@@ -278,10 +282,11 @@ impl Viewer {
             timer: RefCell::default(),
             kps_at: Cell::new(None),
             kps_view,
-            displayed_kps: Cell::new(0),
-            displayed_cps: Cell::new(0),
+            displayed_kps: render::Rate::default(),
+            displayed_cps: render::Rate::default(),
             pending: RefCell::default(),
-            text_cache: RefCell::default(),
+            dirty_keys: RefCell::default(),
+            tile_cache: RefCell::default(),
             path,
             history: history::History::default(),
         };
@@ -352,9 +357,13 @@ impl Viewer {
                 // KPS만 만료된 경우에는 다음 애니메이션 프레임을 앞당기지 않음
                 let mut pending = v.pending.borrow_mut();
                 if pending.iter().any(|r| r.at <= now) {
+                    #[cfg(not(feature = "latency-check"))]
+                    let merge = true;
+                    #[cfg(feature = "latency-check")]
+                    let merge = fade_probe::MODE.get() != fade_probe::Mode::Reduced;
                     pending.retain(|r| {
                         // 진행 중인 페이드는 같은 프레임에 모으고 최소 강조 시간과 KPS 만료는 보존
-                        if r.at <= now || r.fading {
+                        if r.at <= now || (merge && r.fading) {
                             v.canvas.setNeedsDisplayInRect(r.area);
                             return false;
                         }
@@ -431,8 +440,15 @@ unsafe extern "C-unwind" fn on_event(
         } else {
             return;
         };
-        if v.state.borrow_mut().input(code, down, v.start.elapsed()) {
-            v.invalidate_key(code);
+        #[cfg(feature = "latency-check")]
+        latency::mark(0);
+        let changed = v.state.borrow_mut().input(code, down, v.start.elapsed());
+        #[cfg(feature = "latency-check")]
+        latency::mark(1);
+        if changed {
+            v.queue_key(code);
+            #[cfg(feature = "latency-check")]
+            latency::mark(2);
             if down {
                 v.schedule_checkpoint(60.);
                 v.history.input_changed()

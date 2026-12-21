@@ -16,6 +16,7 @@ flowchart TB
     subgraph mac["src/platform/macos/ · 네이티브 앱"]
         viewer["mod.rs · Viewer / State<br/>전역 입력 · 상태 전환 · 갱신 예약"]
         ui["ui.rs<br/>레이아웃 편집 · 부분 렌더링"]
+        render["render.rs · TileCache / Rate<br/>타일 및 지표 렌더링"]
         history["history.rs<br/>통계 창 · 기록 조회"]
         appearance["appearance.rs<br/>프리셋 전환 · 스타일 편집"]
         labels["labels.rs<br/>키 코드별 표시 이름"]
@@ -25,8 +26,12 @@ flowchart TB
         viewer --> ui
         viewer --> history
         viewer -.-> latency
+        latency -.-> fadeProbe["fade_probe.rs<br/>페이드 비교 실험"]
         ui --> appearance
         ui --> labels
+        ui --> render
+        render --> labels
+        history --> render
         history --> labels
     end
     subgraph shared["src/ · 공통 로직"]
@@ -51,7 +56,7 @@ flowchart TB
 ```
 
 - `main.rs`의 `#[path]` 속성으로 `platform/macos/mod.rs`를 `platform` 모듈로 직접 연결. macOS 이외의 대상에서는 지원 안내 출력 후 종료.
-- 입력 경로는 `mod.rs`의 `on_event` → `State::input` → `ui.rs`의 `Viewer::invalidate_key` 순서. 실제 렌더링은 AppKit의 `drawRect:` 호출 시 수행.
+- 입력 경로는 `mod.rs`의 `on_event` → `State::input` → `ui.rs`의 `Viewer::queue_key` 순서. 메인 큐에서 `Viewer::flush_keys` → `Viewer::invalidate_key` 실행. 실제 렌더링은 AppKit의 `drawRect:` 호출 시 수행.
 - `layout.rs`는 타일과 레이아웃에 `Style`을 적용하고, `presets.rs`는 프리셋별 `Layout`을 관리.
 
 ### 확장 계획
@@ -89,10 +94,12 @@ OS 렌더링 요청 → 변경된 키·숫자·그래프 렌더링
 
 - `mod.rs`의 입력 콜백에서 자동 반복을 제외하고 `State::input`에서 감지 상태·편집 여부·등록 여부와 눌림 전이 확인. 유효한 새 누름만 세션에 집계. 편집용 등록은 포커스를 받은 `Canvas`에서 별도 처리.
 - `keys.rs`의 `Key`는 누름 시점부터 최소 32ms 강조. 첫 렌더링 전에 떼어도 `pending_draw`로 첫 강조 프레임 보존. 페이드 중 재입력 시 즉시 다시 강조. 집계에는 실제 입력 시각 사용.
+- 누름·해제마다 입력 상태와 집계를 즉시 반영. `dirty_keys`에 키보드·마우스 코드를 중복 없이 등록하고 첫 등록에서만 메인 큐에 작업 하나 예약. 대기 중 레이아웃 변경에 대비해 처리 시 현재 인덱스 사용.
 - `ui.rs`의 `invalidate_key`는 키 코드별 인덱스로 타일 하나를 찾아 갱신 요청. `draw`는 전체 배치 순서를 유지하며 AppKit의 갱신 사각형과 겹치는 후보만 `needsToDrawRect`로 재확인. 편집·창 재구성 등에는 전체 갱신 사용.
-- 타일의 라벨과 카운트에 각각 한 개의 `TextSlot` 사용. 내용, 영역 크기, 글꼴 이름·크기와 색상이 같으면 `NSAttributedString`과 측정 크기 재사용.
-- 별도 레이어를 가진 `KpsView`에 KPS·CPS 표시. 값이 바뀌면 해당 뷰만 갱신 요청. 키와 KPS 사이의 타일까지 갱신 영역에 포함되는 현상 방지.
-- `Viewer::pending`의 타일별 기한과 `kps_at` 중 가장 이른 시각에 일회성 `NSTimer` 하나 예약. 기한 변경 시 기존 타이머 취소. 타일 만료 시 진행 중인 페이드도 함께 갱신. KPS만 만료되면 타일 갱신 생략. 페이드 갱신 간격은 최대 16ms로 요청.
+- [render.rs](../src/platform/macos/render.rs)의 `TileCache`가 타일별 최종 스타일, 외곽 경로, 색상 보관. 키 코드, 위치·크기, 공통·개별 스타일, 카운트 표시 여부가 달라지면 해당 타일 캐시 교체.
+- 테두리 두께별로 실제 사용한 경로와 텍스트 영역만 생성(0~6). 같은 두께에서 색상만 바뀌면 이전 글꼴과 문자열 측정값 재사용. 숫자가 바뀌면 새 너비 확인 후 영역을 초과하거나 이전 글꼴이 축소된 경우 다시 맞춤.
+- 별도 레이어를 가진 `KpsView`에 KPS·CPS 표시. `Rate`가 지표마다 최대 4개 레이아웃을 보관하고 변경된 88×24 영역만 갱신 요청. 첫 입력과 0 복귀는 즉시 요청하고, 연속 변경은 각 지표마다 33ms 간격으로 병합. 집계와 타일 강조에는 이 제한을 적용하지 않음.
+- `Viewer::pending`의 타일별 기한과 KPS·CPS 만료 및 표시 갱신 기한인 `kps_at` 중 가장 이른 시각에 일회성 `NSTimer` 하나 예약. 기한 변경 시 기존 타이머 취소. 타일 만료 시 진행 중인 페이드도 함께 갱신. KPS만 만료되면 타일 갱신 생략. 페이드 갱신 간격은 최대 16ms로 요청.
 - `history.rs`의 통계 창은 현재 세션 표시 중 입력에 따른 갱신 요청만 50ms 단위로 병합. 초 경계와 사용자 조작은 별도 처리. 기록 파일 작업과 프리셋 전환은 `Viewer::job`에서 한 번에 한 건 처리하고 메인 큐로 결과 전달. 편집 완료 시 설정 저장은 동기 처리.
 
 ## 4. 상태와 시간

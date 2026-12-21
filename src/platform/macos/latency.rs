@@ -19,8 +19,25 @@ pub(super) fn run(mtm: MainThreadMarker) -> Result<(), &'static str> {
     let mut args = std::env::args().skip(2);
     let mode = args.next().unwrap_or_default();
     let mut args = args.peekable();
+    if matches!(mode.as_str(), "normal" | "heavy") {
+        let probe = match args.peek().map(String::as_str) {
+            Some("batch") => fade_probe::Mode::Batch,
+            Some("standard") => fade_probe::Mode::Standard,
+            Some("reduced") => fade_probe::Mode::Reduced,
+            Some("reuse") => fade_probe::Mode::Reuse,
+            Some("layers") => fade_probe::Mode::Layers,
+            _ => fade_probe::Mode::Off,
+        };
+        if probe != fade_probe::Mode::Off {
+            args.next();
+            fade_probe::MODE.set(probe);
+        }
+    }
     let comparison = match args.peek().map(String::as_str) {
-        Some("visible" | "hidden" | "viewer") if matches!(mode.as_str(), "normal" | "heavy") => {
+        Some("visible" | "hidden" | "viewer")
+            if matches!(mode.as_str(), "normal" | "heavy")
+                && fade_probe::MODE.get() == fade_probe::Mode::Off =>
+        {
             args.next()
         }
         _ => None,
@@ -155,6 +172,7 @@ pub(super) fn run(mtm: MainThreadMarker) -> Result<(), &'static str> {
             },
         );
     }
+    fade_probe::MODE.set(fade_probe::Mode::Sync);
     with_view(|v| {
         v.configure();
         v.window.orderFront(None);
@@ -185,8 +203,10 @@ pub(super) fn run(mtm: MainThreadMarker) -> Result<(), &'static str> {
                             }
                             callbacks.push(start.elapsed());
                         }
+                        assert_eq!(v.dirty_keys.borrow().as_slice(), codes);
                         let before = FRAMES.get();
                         let start = Instant::now();
+                        v.flush_keys();
                         v.canvas.displayIfNeeded();
                         draws.push(start.elapsed());
                         assert!(
@@ -209,7 +229,7 @@ pub(super) fn run(mtm: MainThreadMarker) -> Result<(), &'static str> {
                     draw.as_nanos()
                 );
             }
-            check("Callback through invalidation", &mut callbacks);
+            check("Callback through enqueue", &mut callbacks);
         }
         v.window.orderOut(None);
     });
@@ -243,7 +263,10 @@ fn measure_load(
 ) -> Result<(), &'static str> {
     let hidden = matches!(comparison, Some("hidden" | "viewer"));
     let viewer = comparison == Some("viewer");
-    let idle_secs = if comparison.is_some() {
+    let probe = fade_probe::MODE.get() != fade_probe::Mode::Off;
+    let idle_secs = if probe {
+        3.
+    } else if comparison.is_some() {
         1.
     } else if quick {
         2.
@@ -253,7 +276,9 @@ fn measure_load(
         3.
     };
     let phase_len = rate
-        * if comparison.is_some() {
+        * if probe {
+            if quick { 1 } else { 4 }
+        } else if comparison.is_some() {
             6
         } else if quick {
             2
@@ -272,10 +297,13 @@ fn measure_load(
         v.configure();
         v.window.setIgnoresMouseEvents(true);
         v.window.setLevel(NSNormalWindowLevel);
+        v.state.borrow_mut().resume(v.start.elapsed());
+        fade_probe::install(v, codes);
         v.window.orderFront(None);
         v.window.display();
-        v.state.borrow_mut().resume(v.start.elapsed());
     });
+    let callbacks = RefCell::new(Vec::with_capacity(if probe { phase_len * 6 } else { 0 }));
+    let stages = RefCell::new(Vec::with_capacity(callbacks.borrow().capacity()));
     let step = Cell::new(0usize);
     let baseline = Cell::new(None::<(Instant, u64, u64)>);
     let compare = comparison.is_some();
@@ -309,15 +337,46 @@ fn measure_load(
                     std::process::exit(0);
                 }
             }
-            if i == 0 || i == phase_len {
+            if probe && i == 0 {
+                v.state.borrow_mut().layout.style.fade_ms = Some(150);
+                baseline.set(Some((Instant::now(), process_time(), FRAMES.get())));
+                println!("LOAD 0 frames={}", FRAMES.get());
+            } else if !probe && (i == 0 || i == phase_len) {
                 v.state.borrow_mut().layout.style.fade_ms = Some(if i == 0 { 0 } else { 150 });
                 println!("LOAD {i} frames={}", FRAMES.get());
             }
             // 같은 키의 두 번째 누름은 집계에서 제외되고, 뒤쪽 네 이벤트는 뗌에 해당
             let key = i % 4;
-            send(key);
-            send(key);
-            send(key + 4);
+            if matches!(
+                fade_probe::MODE.get(),
+                fade_probe::Mode::Standard | fade_probe::Mode::Batch
+            ) {
+                PRESSES.with_borrow_mut(|p| p.push((codes[key], Instant::now())));
+            }
+            for index in [key, key, key + 4] {
+                let start = probe.then(Instant::now);
+                send(index);
+                if let Some(start) = start {
+                    let end = Instant::now();
+                    callbacks.borrow_mut().push(end - start);
+                    let [Some(decoded), Some(updated), invalidated] = MARKS.take() else {
+                        panic!("Incomplete callback timing");
+                    };
+                    // 중복 누름은 갱신 요청을 건너뛰므로 해당 구간을 0으로 기록
+                    let invalidated = invalidated.unwrap_or(updated);
+                    stages.borrow_mut().push([
+                        decoded - start,
+                        updated - decoded,
+                        invalidated - updated,
+                        end - invalidated,
+                    ]);
+                }
+            }
+            if fade_probe::MODE.get() == fade_probe::Mode::Batch {
+                // 같은 턴의 누름·중복 누름·해제는 갱신 대상 한 건으로 합침
+                let keys = v.dirty_keys.borrow();
+                assert_eq!(keys.iter().filter(|&&code| code == codes[key]).count(), 1);
+            }
             step.set(i + 1);
             if compare {
                 return;
@@ -343,6 +402,18 @@ fn measure_load(
                 assert!(!v.kps_view.isHidden() && v.displayed_kps.get() > 0);
             }
             if i + 1 == phase_len * 2 {
+                if probe {
+                    let (started, cpu, frames) = baseline.get().unwrap();
+                    let seconds = started.elapsed().as_secs_f64();
+                    println!(
+                        "STOP {:.6} {:.6} {} {}",
+                        seconds,
+                        (process_time() - cpu) as f64 / 1e7 / seconds,
+                        FRAMES.get() - frames,
+                        p99(&mut callbacks.borrow_mut()).as_nanos()
+                    );
+                    report_stages(&stages.borrow());
+                }
                 // 현재 실행 중인 반복 타이머를 중지한 뒤 마지막 KPS 만료까지 대기
                 unsafe {
                     timer.as_ref().invalidate();
@@ -350,6 +421,23 @@ fn measure_load(
                 let end = RcBlock::new(move |_: NonNull<NSTimer>| {
                     with_view(|v| {
                         let s = v.state.borrow();
+                        fade_probe::verify();
+                        assert!(v.dirty_keys.borrow().is_empty());
+                        if matches!(
+                            fade_probe::MODE.get(),
+                            fade_probe::Mode::Standard | fade_probe::Mode::Batch
+                        ) {
+                            HIGHLIGHTS.with_borrow_mut(|samples| {
+                                assert_eq!(samples.len(), phase_len * 2);
+                                let high = p99(samples);
+                                println!(
+                                    "HIGHLIGHT {} {} {}",
+                                    samples[samples.len() / 2].as_nanos(),
+                                    high.as_nanos(),
+                                    samples.last().unwrap().as_nanos()
+                                );
+                            });
+                        }
                         let counts = codes.map(|code| s.session.record.count(code));
                         assert_eq!(counts, [(phase_len / 2) as u64; 4]);
                         assert_eq!(s.kps.count(), 0);
@@ -371,7 +459,7 @@ fn measure_load(
                 });
                 unsafe {
                     NSTimer::scheduledTimerWithTimeInterval_repeats_block(
-                        if quick { 1.5 } else { 3. },
+                        if quick || probe { 1.5 } else { 3. },
                         false,
                         &end,
                     );
@@ -403,7 +491,7 @@ fn measure_load(
     });
     unsafe {
         NSTimer::scheduledTimerWithTimeInterval_repeats_block(
-            if quick { 0.5 } else { 2. },
+            if quick || probe { 0.5 } else { 2. },
             false,
             &idle,
         );
@@ -527,4 +615,56 @@ fn check_history(
     }
     app.run();
     Err("History check interrupted")
+}
+
+#[cfg(feature = "latency-check")]
+thread_local! {
+    static PRESSES: RefCell<Vec<(u16, Instant)>> = const { RefCell::new(Vec::new()) };
+    static HIGHLIGHTS: RefCell<Vec<Duration>> = const { RefCell::new(Vec::new()) };
+    static MARKS: Cell<[Option<Instant>; 3]> = const { Cell::new([None; 3]) };
+}
+
+#[cfg(feature = "latency-check")]
+pub(super) fn highlight(code: u16) {
+    PRESSES.with_borrow_mut(|pending| {
+        pending.retain(|&(key, start)| {
+            if key == code {
+                HIGHLIGHTS.with_borrow_mut(|samples| samples.push(start.elapsed()));
+            }
+            key != code
+        });
+    });
+}
+
+#[cfg(feature = "latency-check")]
+pub(super) fn mark(index: usize) {
+    if !matches!(
+        fade_probe::MODE.get(),
+        fade_probe::Mode::Off | fade_probe::Mode::Sync
+    ) {
+        let mut times = MARKS.get();
+        times[index] = Some(Instant::now());
+        MARKS.set(times);
+    }
+}
+
+#[cfg(feature = "latency-check")]
+fn report_stages(samples: &[[Duration; 4]]) {
+    let limit = Duration::from_micros(100);
+    let mut slow = 0;
+    let mut slow_ui = 0;
+    for row in samples {
+        if row.iter().sum::<Duration>() > limit {
+            slow += 1;
+            if row[2] > limit {
+                slow_ui += 1;
+            }
+        }
+    }
+    print!("STAGES {slow} {slow_ui}");
+    for i in 0..4 {
+        let mut values: Vec<_> = samples.iter().map(|row| row[i]).collect();
+        print!(" {}", p99(&mut values).as_nanos());
+    }
+    println!();
 }

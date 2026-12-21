@@ -1,0 +1,111 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release commit and version
+        shell: bash
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$GITHUB_SHA"
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er '.packages[] | select(.name == "rskeyviewer") | .version')
+          test "$GITHUB_REF_NAME" = "v$version"
+
+  ci:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    needs: ci
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            arch: arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build and package
+        run: |
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          cargo +stable test --locked --target "$TARGET"
+          cargo +stable build --locked --release --target "$TARGET"
+          dir="target/$TARGET/release"
+          test -x "$dir/rskeyviewer"
+          test "$(lipo -archs "$dir/rskeyviewer")" = "$ARCH"
+          COPYFILE_DISABLE=1 tar -czf "rskeyviewer-$GITHUB_REF_NAME-$TARGET.tar.gz" -C "$dir" rskeyviewer
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: binary-${{ matrix.target }}
+          path: rskeyviewer-*.tar.gz
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: binary-*
+          merge-multiple: true
+      - name: Verify assets and publish draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          files=("rskeyviewer-$tag-aarch64-apple-darwin.tar.gz" "rskeyviewer-$tag-x86_64-apple-darwin.tar.gz")
+          for file in "${files[@]}"; do
+            test "$(tar -tzf "$file")" = rskeyviewer
+          done
+          sha256sum "${files[@]}" > SHA256SUMS
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release or draft already exists for $tag" >&2
+            exit 1
+          fi
+          cat > notes.md <<'NOTES'
+          macOS: select aarch64 for Apple Silicon or x86_64 for Intel.
+          To verify both archives, download them with SHA256SUMS and run `shasum -a 256 -c SHA256SUMS`.
+          Extract the matching archive, run `./rskeyviewer` and allow Input Monitoring.
+          No Developer ID signing or notarization. See the changes below for compatibility notes.
+          NOTES
+          gh release create "$tag" --verify-tag --draft --generate-notes --notes-file notes.md \
+            --title "rskeyviewer $tag" "${files[@]}" SHA256SUMS
+          gh release view "$tag" --json assets |
+            jq -e --arg a "${files[0]}" --arg b "${files[1]}" \
+              '([.assets[].name] | sort) == ([$a,$b,"SHA256SUMS"] | sort) and all(.assets[]; .size > 0)'
+          gh release edit "$tag" --draft=false

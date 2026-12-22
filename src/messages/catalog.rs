@@ -37,6 +37,7 @@ pub struct Menu<'a> {
     pub active: &'a str,
     pub paused: &'a str,
     pub mouse_paused: &'a str,
+    pub about: &'a str,
     pub edit: &'a str,
     pub switch: &'a str,
     pub retry: &'a str,

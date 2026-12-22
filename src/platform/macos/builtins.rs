@@ -44,13 +44,14 @@ pub(super) fn install(presets: &mut Presets) {
     row(&mut four, 168, 0, &[38, 40]);
     let mut seven = Layout::default();
     row(&mut seven, 0, 0, &[1, 2, 3, 49, 38, 40, 37]);
-    for (name, layout) in [
+    let builtins = [
         ("MacBook", macbook()),
         ("WASD", wasd),
         ("4 Keys", four),
         ("7 Keys", seven),
         ("Empty", Layout::default()),
-    ] {
+    ];
+    for (name, layout) in builtins {
         presets.layouts.entry(name.into()).or_insert(layout);
     }
     // 사용자가 삭제하거나 이름을 바꾼 기본 배치를 다음 실행에 다시 추가하지 않음
@@ -130,12 +131,13 @@ fn macbook() -> Layout {
         &[56, 6, 7, 8, 9, 11, 45, 46, 43, 47, 44, 60],
     );
     row(&mut layout, 0, 320, &[63, 59, 58, 55, 49, 54, 61]);
-    for (code, x, y) in [
+    let arrow_keys = [
         (123, 672, 352),
         (126, 728, 320),
         (125, 728, 352),
         (124, 784, 352),
-    ] {
+    ];
+    for (code, x, y) in arrow_keys {
         row(&mut layout, x, y, &[code]);
     }
     layout

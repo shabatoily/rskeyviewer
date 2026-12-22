@@ -1,3 +1,4 @@
+use crate::messages::{editor, error as errors};
 use crate::presets::Style;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -74,7 +75,7 @@ impl Layout {
     }
     pub fn add_sized(&mut self, code: u16, (w, h): (i32, i32)) -> Result<usize, &'static str> {
         if self.tiles.iter().any(|t| t.code == code) {
-            return Err("Already registered");
+            return Err(editor::REGISTERED);
         }
         // 크기가 다른 타일의 오른쪽·아래 경계부터 탐색. 여백을 둘 수 없을 때만 맞닿는 배치 허용
         for gap in [8, 0] {
@@ -114,7 +115,7 @@ impl Layout {
                 }
             }
         }
-        Err("No free space. Move or resize a key.")
+        Err(editor::NO_SPACE)
     }
     pub fn validate(&self) -> io::Result<()> {
         let layout = self;
@@ -128,7 +129,7 @@ impl Layout {
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Invalid key layout",
+                    errors::INVALID_LAYOUT,
                 ));
             }
         }

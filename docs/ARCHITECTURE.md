@@ -35,6 +35,7 @@ flowchart TB
         history --> labels
     end
     subgraph shared["src/ · 공통 로직"]
+        messages["messages.rs<br/>화면 문구 · 표시 형식 · 오류 메시지"]
         keys["keys.rs · Key / Kps<br/>키 강조 상태 · 초당 입력 수"]
         stats["stats.rs · Session / Record<br/>세션 집계 · 구간 통계"]
         layout["layout.rs · Layout / Tile<br/>키 배치 · 크기"]
@@ -52,10 +53,15 @@ flowchart TB
     viewer --> presets
     appearance --> presets
     ui --> layout
+    ui --> messages
+    appearance --> messages
+    history --> messages
     history --> storage
 ```
 
 - `main.rs`의 `#[path]` 속성으로 `platform/macos/mod.rs`를 `platform` 모듈로 직접 연결. macOS 이외의 대상에서는 지원 안내 출력 후 종료.
+- [messages.rs](../src/messages.rs)에 메뉴·편집기·프리셋·스타일·통계·오류 문구를 용도별로 관리. 동적 문장은 숫자와 이름을 받아 전체 문장을 구성. 현재 영어만 지원.
+- 물리 키·마우스 타일 표기는 [labels.rs](../src/platform/macos/labels.rs)에 유지. 저장 데이터와 연결되는 프리셋 이름과 글꼴 식별자도 번역 대상에서 제외.
 - 입력 경로는 `mod.rs`의 `on_event` → `State::input` → `ui.rs`의 `Viewer::queue_key` 순서. 메인 큐에서 `Viewer::flush_keys` → `Viewer::invalidate_key` 실행. 실제 렌더링은 AppKit의 `drawRect:` 호출 시 수행.
 - `layout.rs`는 타일과 레이아웃에 `Style`을 적용하고, `presets.rs`는 프리셋별 `Layout`을 관리.
 

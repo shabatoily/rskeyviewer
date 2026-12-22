@@ -1,5 +1,6 @@
 use super::ui::rect;
 use super::*;
+use crate::messages::{common, preset, style as style_text};
 use crate::presets::{FADES, FONTS};
 
 fn prompt(mtm: MainThreadMarker, title: &str, initial: &str) -> Option<String> {
@@ -8,8 +9,8 @@ fn prompt(mtm: MainThreadMarker, title: &str, initial: &str) -> Option<String> {
     let field = NSTextField::initWithFrame(mtm.alloc(), rect(0, 0, 280, 26));
     field.setStringValue(&NSString::from_str(initial));
     a.setAccessoryView(Some(&field));
-    a.addButtonWithTitle(ns_string!("Save"));
-    a.addButtonWithTitle(ns_string!("Cancel"));
+    a.addButtonWithTitle(ns_string!(common::SAVE));
+    a.addButtonWithTitle(ns_string!(common::CANCEL));
     a.window().setInitialFirstResponder(Some(&field));
     (a.runModal() == 1000).then(|| field.stringValue().to_string())
 }
@@ -36,8 +37,9 @@ impl Viewer {
         let draft = s.layout.clone();
         drop(s);
         let a = NSAlert::new(self.window.mtm());
-        a.setMessageText(ns_string!("Save changes to this preset?"));
-        for title in ["Save", "Discard", "Keep editing"] {
+        a.setMessageText(ns_string!(preset::SAVE_CHANGES));
+        let choices = [common::SAVE, preset::DISCARD, preset::KEEP_EDITING];
+        for title in choices {
             a.addButtonWithTitle(&NSString::from_str(title));
         }
         match a.runModal() {
@@ -56,7 +58,7 @@ impl Viewer {
         };
         if next != self.state.borrow().presets {
             if let Err(e) = next.save(&self.path) {
-                self.message(&format!("Save failed: {e}"));
+                self.message(&common::save_failed(e));
                 return false;
             }
             self.state.borrow_mut().presets = next;
@@ -75,7 +77,7 @@ impl Viewer {
         match tag {
             11 => {
                 let a = NSAlert::new(mtm);
-                a.setMessageText(ns_string!("Switch preset"));
+                a.setMessageText(ns_string!(preset::SWITCH_TITLE));
                 let b = popup(
                     mtm,
                     next.layouts.keys().cloned(),
@@ -83,8 +85,8 @@ impl Viewer {
                     rect(0, 0, 280, 30),
                 );
                 a.setAccessoryView(Some(&b));
-                a.addButtonWithTitle(ns_string!("Switch"));
-                a.addButtonWithTitle(ns_string!("Cancel"));
+                a.addButtonWithTitle(ns_string!(preset::SWITCH));
+                a.addButtonWithTitle(ns_string!(common::CANCEL));
                 if a.runModal() != 1000 {
                     return;
                 }
@@ -96,9 +98,9 @@ impl Viewer {
             }
             12..=14 => {
                 let title = match tag {
-                    12 => "New preset",
-                    13 => "Duplicate preset",
-                    _ => "Rename preset",
+                    12 => preset::NEW,
+                    13 => preset::DUPLICATE,
+                    _ => preset::RENAME,
                 };
                 let Some(name) = prompt(mtm, title, if rename { &next.active } else { "" }) else {
                     return;
@@ -109,10 +111,7 @@ impl Viewer {
                 }
             }
             15 => {
-                if !self.confirm(&format!(
-                    "Delete “{}”? Saved sessions will be kept.",
-                    next.active
-                )) {
+                if !self.confirm(&preset::confirm_delete(&next.active)) {
                     return;
                 }
                 next.delete()
@@ -142,7 +141,7 @@ impl Viewer {
             .then(|| std::mem::take(&mut state.session.record));
         drop(state);
         self.window.setIgnoresMouseEvents(true);
-        self.message("Saving…");
+        self.message(preset::SAVING);
         self.job(
             move || {
                 let saved = next.save_transition(&path, record.as_ref());
@@ -158,7 +157,7 @@ impl Viewer {
                     if from_view {
                         v.edit()
                     }
-                    v.message(&format!("Save failed: {e}"));
+                    v.message(&common::save_failed(e));
                     return;
                 }
                 let mut s = v.state.borrow_mut();
@@ -226,12 +225,13 @@ fn style_dialog(mtm: MainThreadMarker, mut style: Style, title: &str) -> Option<
         l.setFrame(rect(x, y, w, 20));
         form.addSubview(&l)
     };
-    for (s, x) in [
-        ("Fill", 105),
-        ("Text", 177),
-        ("Border", 249),
-        ("Width", 329),
-    ] {
+    let column_headers = [
+        (style_text::FILL, 105),
+        (style_text::TEXT, 177),
+        (style_text::BORDER, 249),
+        (style_text::WIDTH, 329),
+    ];
+    for (s, x) in column_headers {
         label(s, x, 232, 72)
     }
     let mut wells = Vec::new();
@@ -248,13 +248,12 @@ fn style_dialog(mtm: MainThreadMarker, mut style: Style, title: &str) -> Option<
         form.addSubview(&menu);
         menu
     };
-    for i in 0..2 {
+    let colors = [style.background, style.foreground, style.border];
+    let states = [style_text::NORMAL, style_text::PRESSED];
+    for (i, state) in states.into_iter().enumerate() {
         let y = 194 - 38 * i as i32;
-        label(["Normal", "Pressed"][i], 0, y, 96);
-        for (j, pair) in [style.background, style.foreground, style.border]
-            .iter()
-            .enumerate()
-        {
+        label(state, 0, y, 96);
+        for (j, pair) in colors.iter().enumerate() {
             let well =
                 NSColorWell::initWithFrame(mtm.alloc(), rect(100 + 72 * j as i32, y - 3, 60, 30));
             well.setColor(&rgb(pair[i]?));
@@ -262,8 +261,11 @@ fn style_dialog(mtm: MainThreadMarker, mut style: Style, title: &str) -> Option<
             wells.push(well)
         }
         widths.push(numbers(0, 6, style.width[i]?, 325, y - 5));
+    }
+    let font_labels = [style_text::KEY_FONT, style_text::COUNT_FONT];
+    for (i, title) in font_labels.into_iter().enumerate() {
         let y = 102 - 38 * i as i32;
-        label(["Key font", "Count font"][i], 0, y, 96);
+        label(title, 0, y, 96);
         let font = popup(
             mtm,
             FONTS.into_iter().map(String::from),
@@ -274,7 +276,7 @@ fn style_dialog(mtm: MainThreadMarker, mut style: Style, title: &str) -> Option<
         fonts.push(font);
         sizes.push(numbers(8, 48, style.size[i]?, 325, y - 5));
     }
-    label("Release fade (ms)", 0, 12, 158);
+    label(style_text::FADE, 0, 12, 158);
     let fade = popup(
         mtm,
         FADES.into_iter().map(|n| n.to_string()),
@@ -282,10 +284,10 @@ fn style_dialog(mtm: MainThreadMarker, mut style: Style, title: &str) -> Option<
         rect(165, 8, 112, 28),
     );
     form.addSubview(&fade);
-    label("0 = Off", 288, 12, 100);
+    label(style_text::FADE_OFF, 288, 12, 100);
     alert.setAccessoryView(Some(&form));
-    alert.addButtonWithTitle(ns_string!("Apply"));
-    alert.addButtonWithTitle(ns_string!("Cancel"));
+    alert.addButtonWithTitle(ns_string!(style_text::APPLY));
+    alert.addButtonWithTitle(ns_string!(common::CANCEL));
     let panel = NSColorPanel::sharedColorPanel(mtm);
     let modal = panel.worksWhenModal();
     panel.setWorksWhenModal(true);
@@ -318,7 +320,7 @@ impl Viewer {
         } else {
             let Some(i) = e.selected else {
                 drop(s);
-                self.message("Select a key first.");
+                self.message(style_text::SELECT_KEY);
                 return;
             };
             Some(i)
@@ -328,10 +330,10 @@ impl Viewer {
             let t = &s.layout.tiles[i];
             (
                 t.style.resolve(&base),
-                format!("Key style · {}", labels::name(t.code)),
+                style_text::key_title(labels::name(t.code)),
             )
         } else {
-            (base, "Common style".to_owned())
+            (base, style_text::COMMON.to_owned())
         };
         drop(s);
         let style = if tag == 18 {

@@ -1,5 +1,5 @@
 use crate::layout::Layout;
-use crate::messages::{error as errors, preset};
+use crate::messages::tr;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io, path::Path};
 
@@ -125,10 +125,10 @@ impl Presets {
     pub fn add(&mut self, name: &str, duplicate: bool, rename: bool) -> Result<(), &'static str> {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 24 || name.chars().any(char::is_control) {
-            return Err(preset::NAME_LENGTH);
+            return Err(tr().preset.name_length);
         }
         if self.layouts.contains_key(name) {
-            return Err(preset::NAME_TAKEN);
+            return Err(tr().preset.name_taken);
         }
         let l = if rename {
             self.layouts.remove(&self.active).unwrap()
@@ -164,14 +164,14 @@ impl Presets {
         if !out.layouts.contains_key(&out.active) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                errors::ACTIVE_PRESET,
+                tr().error.active_preset,
             ));
         }
         for layout in out.layouts.values_mut() {
             if !layout.style.valid() || layout.tiles.iter().any(|t| !t.style.valid()) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    errors::INVALID_STYLE,
+                    tr().error.invalid_style,
                 ));
             }
             layout.style = layout.style.resolve(&Style::standard());

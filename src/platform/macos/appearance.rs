@@ -1,6 +1,5 @@
 use super::ui::rect;
 use super::*;
-use crate::messages::{common, preset, style as style_text};
 use crate::presets::{FADES, FONTS};
 
 fn prompt(mtm: MainThreadMarker, title: &str, initial: &str) -> Option<String> {
@@ -9,8 +8,8 @@ fn prompt(mtm: MainThreadMarker, title: &str, initial: &str) -> Option<String> {
     let field = NSTextField::initWithFrame(mtm.alloc(), rect(0, 0, 280, 26));
     field.setStringValue(&NSString::from_str(initial));
     a.setAccessoryView(Some(&field));
-    a.addButtonWithTitle(ns_string!(common::SAVE));
-    a.addButtonWithTitle(ns_string!(common::CANCEL));
+    a.addButtonWithTitle(&NSString::from_str(tr().common.save));
+    a.addButtonWithTitle(&NSString::from_str(tr().common.cancel));
     a.window().setInitialFirstResponder(Some(&field));
     (a.runModal() == 1000).then(|| field.stringValue().to_string())
 }
@@ -37,8 +36,12 @@ impl Viewer {
         let draft = s.layout.clone();
         drop(s);
         let a = NSAlert::new(self.window.mtm());
-        a.setMessageText(ns_string!(preset::SAVE_CHANGES));
-        let choices = [common::SAVE, preset::DISCARD, preset::KEEP_EDITING];
+        a.setMessageText(&NSString::from_str(tr().preset.save_changes));
+        let choices = [
+            tr().common.save,
+            tr().preset.discard,
+            tr().preset.keep_editing,
+        ];
         for title in choices {
             a.addButtonWithTitle(&NSString::from_str(title));
         }
@@ -58,7 +61,7 @@ impl Viewer {
         };
         if next != self.state.borrow().presets {
             if let Err(e) = next.save(&self.path) {
-                self.message(&common::save_failed(e));
+                self.message(&tr().common.save_failed(e));
                 return false;
             }
             self.state.borrow_mut().presets = next;
@@ -77,7 +80,7 @@ impl Viewer {
         match tag {
             11 => {
                 let a = NSAlert::new(mtm);
-                a.setMessageText(ns_string!(preset::SWITCH_TITLE));
+                a.setMessageText(&NSString::from_str(tr().preset.switch_title));
                 let b = popup(
                     mtm,
                     next.layouts.keys().cloned(),
@@ -85,8 +88,8 @@ impl Viewer {
                     rect(0, 0, 280, 30),
                 );
                 a.setAccessoryView(Some(&b));
-                a.addButtonWithTitle(ns_string!(preset::SWITCH));
-                a.addButtonWithTitle(ns_string!(common::CANCEL));
+                a.addButtonWithTitle(&NSString::from_str(tr().preset.switch));
+                a.addButtonWithTitle(&NSString::from_str(tr().common.cancel));
                 if a.runModal() != 1000 {
                     return;
                 }
@@ -98,9 +101,9 @@ impl Viewer {
             }
             12..=14 => {
                 let title = match tag {
-                    12 => preset::NEW,
-                    13 => preset::DUPLICATE,
-                    _ => preset::RENAME,
+                    12 => tr().preset.new,
+                    13 => tr().preset.duplicate,
+                    _ => tr().preset.rename,
                 };
                 let Some(name) = prompt(mtm, title, if rename { &next.active } else { "" }) else {
                     return;
@@ -111,7 +114,7 @@ impl Viewer {
                 }
             }
             15 => {
-                if !self.confirm(&preset::confirm_delete(&next.active)) {
+                if !self.confirm(&tr().preset.confirm_delete(&next.active)) {
                     return;
                 }
                 next.delete()
@@ -141,7 +144,7 @@ impl Viewer {
             .then(|| std::mem::take(&mut state.session.record));
         drop(state);
         self.window.setIgnoresMouseEvents(true);
-        self.message(preset::SAVING);
+        self.message(tr().preset.saving);
         self.job(
             move || {
                 let saved = next.save_transition(&path, record.as_ref());
@@ -157,7 +160,7 @@ impl Viewer {
                     if from_view {
                         v.edit()
                     }
-                    v.message(&common::save_failed(e));
+                    v.message(&tr().common.save_failed(e));
                     return;
                 }
                 let mut s = v.state.borrow_mut();
@@ -226,10 +229,10 @@ fn style_dialog(mtm: MainThreadMarker, mut style: Style, title: &str) -> Option<
         form.addSubview(&l)
     };
     let column_headers = [
-        (style_text::FILL, 105),
-        (style_text::TEXT, 177),
-        (style_text::BORDER, 249),
-        (style_text::WIDTH, 329),
+        (tr().style.fill, 105),
+        (tr().style.text, 177),
+        (tr().style.border, 249),
+        (tr().style.width, 329),
     ];
     for (s, x) in column_headers {
         label(s, x, 232, 72)
@@ -249,7 +252,7 @@ fn style_dialog(mtm: MainThreadMarker, mut style: Style, title: &str) -> Option<
         menu
     };
     let colors = [style.background, style.foreground, style.border];
-    let states = [style_text::NORMAL, style_text::PRESSED];
+    let states = [tr().style.normal, tr().style.pressed];
     for (i, state) in states.into_iter().enumerate() {
         let y = 194 - 38 * i as i32;
         label(state, 0, y, 96);
@@ -262,7 +265,7 @@ fn style_dialog(mtm: MainThreadMarker, mut style: Style, title: &str) -> Option<
         }
         widths.push(numbers(0, 6, style.width[i]?, 325, y - 5));
     }
-    let font_labels = [style_text::KEY_FONT, style_text::COUNT_FONT];
+    let font_labels = [tr().style.key_font, tr().style.count_font];
     for (i, title) in font_labels.into_iter().enumerate() {
         let y = 102 - 38 * i as i32;
         label(title, 0, y, 96);
@@ -276,7 +279,7 @@ fn style_dialog(mtm: MainThreadMarker, mut style: Style, title: &str) -> Option<
         fonts.push(font);
         sizes.push(numbers(8, 48, style.size[i]?, 325, y - 5));
     }
-    label(style_text::FADE, 0, 12, 158);
+    label(tr().style.fade, 0, 12, 158);
     let fade = popup(
         mtm,
         FADES.into_iter().map(|n| n.to_string()),
@@ -284,10 +287,10 @@ fn style_dialog(mtm: MainThreadMarker, mut style: Style, title: &str) -> Option<
         rect(165, 8, 112, 28),
     );
     form.addSubview(&fade);
-    label(style_text::FADE_OFF, 288, 12, 100);
+    label(tr().style.fade_off, 288, 12, 100);
     alert.setAccessoryView(Some(&form));
-    alert.addButtonWithTitle(ns_string!(style_text::APPLY));
-    alert.addButtonWithTitle(ns_string!(common::CANCEL));
+    alert.addButtonWithTitle(&NSString::from_str(tr().style.apply));
+    alert.addButtonWithTitle(&NSString::from_str(tr().common.cancel));
     let panel = NSColorPanel::sharedColorPanel(mtm);
     let modal = panel.worksWhenModal();
     panel.setWorksWhenModal(true);
@@ -320,7 +323,7 @@ impl Viewer {
         } else {
             let Some(i) = e.selected else {
                 drop(s);
-                self.message(style_text::SELECT_KEY);
+                self.message(tr().style.select_key);
                 return;
             };
             Some(i)
@@ -330,10 +333,10 @@ impl Viewer {
             let t = &s.layout.tiles[i];
             (
                 t.style.resolve(&base),
-                style_text::key_title(labels::name(t.code)),
+                tr().style.key_title(labels::name(t.code)),
             )
         } else {
-            (base, style_text::COMMON.to_owned())
+            (base, tr().style.common.to_owned())
         };
         drop(s);
         let style = if tag == 18 {

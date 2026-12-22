@@ -1,10 +1,7 @@
 use super::render::{fill, text};
 use super::ui::rect;
 use super::*;
-use crate::messages::{
-    common,
-    history::{self as history_text, clock},
-};
+use crate::messages::clock;
 use crate::stats::Record;
 use dispatch2::DispatchQueue;
 use objc2::sel;
@@ -16,28 +13,31 @@ const ROWS: usize = 9;
 const FILES: usize = 12;
 
 // 버튼 순서는 command:에서 사용하는 액션 태그와 일치해야 함
-const HISTORY_BUTTONS: [(&str, i32, i32, i32); 16] = [
-    (history_text::UP, 14, 477, 82),
-    (history_text::DOWN, 98, 477, 82),
-    (history_text::PREVIOUS, 220, 72, 80),
-    (history_text::NEXT, 300, 72, 80),
-    (history_text::UP, 736, 324, 44),
-    (history_text::DOWN, 780, 324, 44),
-    (history_text::CURRENT, 12, 14, 175),
-    (history_text::ALL_SECONDS, 388, 72, 115),
-    (history_text::PEAK, 507, 72, 70),
-    (history_text::END, 464, 14, 120),
-    (history_text::START, 584, 14, 110),
-    (history_text::RESET, 694, 14, 90),
-    (history_text::DELETE_SELECTED, 12, 524, 175),
-    (history_text::DELETE_ALL, 12, 556, 175),
-    (history_text::KEYBOARD, 220, 42, 100),
-    (common::MOUSE, 320, 42, 82),
-];
+fn history_buttons() -> [(&'static str, i32, i32, i32); 16] {
+    let strings = tr();
+    [
+        (strings.history.up, 14, 477, 82),
+        (strings.history.down, 98, 477, 82),
+        (strings.history.previous, 220, 72, 80),
+        (strings.history.next, 300, 72, 80),
+        (strings.history.up, 734, 324, 45),
+        (strings.history.down, 779, 324, 45),
+        (strings.history.current, 12, 14, 175),
+        (strings.history.all_seconds, 388, 72, 115),
+        (strings.history.peak, 507, 72, 70),
+        (strings.history.end, 464, 14, 120),
+        (strings.history.start, 584, 14, 110),
+        (strings.history.reset, 694, 14, 90),
+        (strings.history.delete_selected, 12, 524, 175),
+        (strings.history.delete_all, 12, 556, 175),
+        (strings.history.keyboard, 220, 42, 100),
+        (strings.common.mouse, 320, 42, 82),
+    ]
+}
 
 fn date(ms: u64) -> String {
     let f = NSDateFormatter::new();
-    f.setDateFormat(Some(ns_string!(history_text::DATE_FORMAT)));
+    f.setDateFormat(Some(&NSString::from_str(tr().history.date_format)));
     f.stringFromDate(&NSDate::dateWithTimeIntervalSince1970(ms as f64 / 1000.))
         .to_string()
 }
@@ -228,9 +228,9 @@ fn make_window(mtm: MainThreadMarker) -> Retained<NSWindow> {
         w.setReleasedWhenClosed(false);
         (w, objc2::msg_send![Chart::alloc(mtm),initWithFrame:frame])
     };
-    w.setTitle(ns_string!(common::HISTORY));
+    w.setTitle(&NSString::from_str(tr().common.history));
     w.setContentView(Some(&chart));
-    for (i, (title, x, y, width)) in HISTORY_BUTTONS.into_iter().enumerate() {
+    for (i, (title, x, y, width)) in history_buttons().into_iter().enumerate() {
         // command: 액션은 이 차트의 버튼에서만 수신
         let b = unsafe {
             NSButton::buttonWithTitle_target_action(
@@ -364,7 +364,7 @@ impl Viewer {
         if self.history.busy.replace(true) {
             return;
         }
-        self.history.page.borrow_mut().notice = history_text::WORKING.into();
+        self.history.page.borrow_mut().notice = tr().history.working.into();
         self.history.refresh();
         std::thread::spawn(move || {
             let result = task();
@@ -416,8 +416,8 @@ impl Viewer {
     pub(super) fn confirm(&self, message: &str) -> bool {
         let alert = NSAlert::new(self.window.mtm());
         alert.setMessageText(&NSString::from_str(message));
-        alert.addButtonWithTitle(ns_string!(common::CANCEL));
-        alert.addButtonWithTitle(ns_string!(common::CONFIRM));
+        alert.addButtonWithTitle(&NSString::from_str(tr().common.cancel));
+        alert.addButtonWithTitle(&NSString::from_str(tr().common.confirm));
         alert.runModal() == 1001
     }
     fn delete(&self, all: bool) {
@@ -428,7 +428,7 @@ impl Viewer {
             p.archive.iter().map(|a| a.0.clone()).collect()
         };
         drop(p);
-        if files.is_empty() || !self.confirm(&history_text::confirm_delete(files.len())) {
+        if files.is_empty() || !self.confirm(&tr().history.confirm_delete(files.len())) {
             return;
         }
         self.job(
@@ -492,7 +492,7 @@ impl Viewer {
                     p.offset = Some(sec.saturating_sub(30))
                 }
             }
-            9 | 11 if p.archive.is_some() => p.notice = history_text::SELECT_CURRENT.into(),
+            9 | 11 if p.archive.is_some() => p.notice = tr().history.select_current.into(),
             9 => {
                 drop(p);
                 self.finish(false);
@@ -503,12 +503,12 @@ impl Viewer {
                 if stopped {
                     self.restart()
                 } else {
-                    self.history.page.borrow_mut().notice = history_text::END_FIRST.into()
+                    self.history.page.borrow_mut().notice = tr().history.end_first.into()
                 }
             }
             11 => {
                 drop(p);
-                if self.confirm(history_text::CONFIRM_RESET) {
+                if self.confirm(tr().history.confirm_reset) {
                     let s = self.state.borrow();
                     let checkpoint = s
                         .session
@@ -589,7 +589,7 @@ impl Viewer {
                         drop(s);
                         v.redraw();
                         let alert = NSAlert::new(v.window.mtm());
-                        alert.setMessageText(ns_string!(history_text::SAVE_FAILED));
+                        alert.setMessageText(&NSString::from_str(tr().history.save_failed));
                         alert.setInformativeText(&NSString::from_str(&err.to_string()));
                         alert.runModal();
                     }
@@ -609,22 +609,22 @@ impl Viewer {
         let live = p.archive.is_none();
         let r = p.archive.as_ref().map_or(&s.session.record, |a| &a.1);
         let status = if !live {
-            history_text::SAVED
+            tr().history.saved
         } else if s.session.stopped {
-            history_text::STOPPED
+            tr().history.stopped
         } else if !s.monitoring || s.editor.is_some() {
-            history_text::PAUSED
+            tr().history.paused
         } else {
             self.history.tick(elapsed);
-            history_text::LIVE
+            tr().history.live
         };
         let fg = NSColor::labelColor();
         let blue = NSColor::systemBlueColor();
         let soft = NSColor::controlBackgroundColor();
         let label = |value: &str, x, y, w| text(value, rect(x, y, w, 24), 13., &fg);
-        label(&history_text::saved_sessions(p.files.len()), 8, 52, 188);
+        label(&tr().history.saved_sessions(p.files.len()), 8, 52, 188);
         if p.files.is_empty() {
-            label(history_text::EMPTY, 8, 90, 188)
+            label(tr().history.empty, 8, 90, 188)
         }
         for (i, d) in p.dates.iter().skip(p.first).take(FILES).enumerate() {
             let a = rect(10, 84 + i as i32 * 32, 182, 30);
@@ -639,7 +639,12 @@ impl Viewer {
             }
         }
         label(
-            &history_text::session(&r.preset, status, elapsed.as_secs()),
+            &format!(
+                "{}  ·  {}  ·  {}",
+                r.preset,
+                status,
+                clock(elapsed.as_secs())
+            ),
             215,
             16,
             240,
@@ -661,12 +666,12 @@ impl Viewer {
             };
             if let Some((_, cached)) = p.older.as_ref().filter(|(key, _)| *key == request) {
                 let Some(old) = cached else {
-                    label(history_text::READ_FAILED, 220, 110, 600);
+                    label(tr().history.read_failed, 220, 110, 600);
                     return;
                 };
                 Some(old.counts(p.mouse))
             } else {
-                label(history_text::LOADING, 220, 110, 600);
+                label(tr().history.loading, 220, 110, 600);
                 drop(p);
                 drop(s);
                 if !self.history.busy.get() {
@@ -685,7 +690,7 @@ impl Viewer {
         };
         let r = r.counts(p.mouse);
         label(
-            &history_text::summary(p.mouse, r.total(), r.peak(elapsed)),
+            &tr().history.summary(p.mouse, r.total(), r.peak(elapsed)),
             406,
             44,
             410,
@@ -700,8 +705,8 @@ impl Viewer {
         let last = end.min(first + BARS);
         let max = (first..last).map(at).max().unwrap_or(0).max(1);
         let detail = match p.hover.map(|index| first + index) {
-            Some(sec) if sec < last => history_text::detail(p.mouse, sec, at(sec)),
-            _ => history_text::scale(max),
+            Some(sec) if sec < last => tr().history.detail(p.mouse, sec, at(sec)),
+            _ => tr().history.scale(max),
         };
         label(&detail, 610, 74, 206);
         fill(rect(220, 110, 604, 162), &soft, 6.);
@@ -725,7 +730,7 @@ impl Viewer {
         let rows = r.frequency_with(start, stop, from, older);
         let total = rows.iter().map(|x| x.1).sum::<u64>();
         label(
-            &history_text::selection(
+            &tr().history.selection(
                 p.mouse,
                 p.selected.map(|_| (start, stop)),
                 total,
@@ -748,10 +753,10 @@ impl Viewer {
                 )
             }
             label(&n.to_string(), 646, y, 96);
-            label(&history_text::percentage(ratio), 738, y, 84);
+            label(&format!("{:.1}%", ratio * 100.), 738, y, 84);
         }
         let hint = if p.notice.is_empty() {
-            history_text::HINT
+            tr().history.hint
         } else {
             &p.notice
         };

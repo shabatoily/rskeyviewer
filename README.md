@@ -101,7 +101,7 @@ RSKEYVIEWER_LANG=en rskeyviewer
 - **End session**으로 저장 후 집계 정지. **Start new**로 새 세션 시작. **Reset**은 확인 후 현재 집계만 버리고 재시작.
 - 왼쪽 목록에서 이전 기록 조회. **Delete selected** 또는 **Delete all**은 확인 후 저장된 기록만 삭제. **Current session**으로 실시간 화면 복귀.
 - 입력이 있으면 약 60초 간격으로 `~/Library/Application Support/rskeyviewer/sessions/history.redb`에 저장. 세션 종료·정상 종료·프리셋 전환 시 남은 입력 저장.
-- 비정상 종료 후 마지막 저장분까지 **Statistics & history**에서 조회. 아직 저장하지 못한 입력은 유실 가능. 이전 JSON 기록도 별도 변환 없이 조회·삭제 가능. [저장 구조와 복구](docs/STORAGE.md) 참조.
+- 비정상 종료 후 마지막 저장분까지 **Statistics & history**에서 조회. 아직 저장하지 못한 입력은 유실 가능. 이전 버전의 개별 JSON 기록은 목록에 표시되지 않으며 자동 변환·삭제하지 않음. [저장 구조와 복구](docs/STORAGE.md) 참조.
 
 ## 검증
 

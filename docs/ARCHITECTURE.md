@@ -42,7 +42,7 @@ flowchart TB
         stats["stats.rs · Session / Record<br/>세션 집계 · 구간 통계"]
         layout["layout.rs · Layout / Tile<br/>키 배치 · 크기"]
         presets["presets.rs · Presets / Style<br/>프리셋 관리 · 설정 저장"]
-        storage["storage.rs<br/>redb 저장 · 구간 조회 · 기존 JSON 읽기"]
+        storage["storage.rs<br/>redb 저장 · 구간 조회"]
         storage --> db[("history.redb")]
         layout <-->|Layout · Style| presets
         presets -->|전환 전 저장| storage
@@ -151,7 +151,6 @@ macOS 저장 경로는 `~/Library/Application Support/rskeyviewer/`. Windows 저
 | --- | --- |
 | `settings.json` | 현재 프리셋 이름 `active`, 이름별 배치와 스타일 `layouts`, 기본 프리셋 추가 여부 `builtins_installed` |
 | `sessions/history.redb` | 세션 메타데이터, 키보드·마우스 초별 누적값 |
-| `sessions/<started_ms>-<pid>.json` | 이전 버전 기록. 조회·삭제 지원 |
 
 - `platform/macos/builtins.rs`에서 설정 파일이 없으면 MacBook을 선택하고 편집으로 시작. 기존 설정에는 동명 배치를 보존하며 기본 프리셋을 병합. 저장 후에는 삭제한 기본 프리셋을 자동 복구하지 않음.
 - `presets.rs`에서 이전 단일 배치를 Default로 불러오고 다음 저장 시 프리셋 형식으로 변환. 설정 읽기 실패 시 원본을 보존하고 시작 중단.

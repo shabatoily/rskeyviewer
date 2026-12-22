@@ -6,23 +6,27 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const DB_FILE: &str = "history.redb";
 type Id = (u64, u32);
 const SESSIONS: TableDefinition<Id, &[u8]> = TableDefinition::new("sessions_v1");
 const POINTS: TableDefinition<(Id, u16, u64), u64> = TableDefinition::new("cumulative_v1");
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Archive {
-    Legacy(PathBuf, u64),
-    Db(PathBuf, Id),
+pub struct Archive {
+    path: PathBuf,
+    id: Id,
 }
+
 impl Archive {
     pub fn started_ms(&self) -> u64 {
-        match self {
-            Self::Legacy(_, ms) | Self::Db(_, (ms, _)) => *ms,
-        }
+        self.id.0
     }
+
     pub fn current(dir: &Path, r: &Record) -> Self {
-        Self::Db(dir.join("history.redb"), (r.started_ms, std::process::id()))
+        Self {
+            path: dir.join(DB_FILE),
+            id: (r.started_ms, std::process::id()),
+        }
     }
 }
 
@@ -39,9 +43,9 @@ fn open(path: &Path, create: bool) -> io::Result<Database> {
 
 pub fn save(dir: &Path, r: &Record) -> io::Result<Archive> {
     fs::create_dir_all(dir)?;
-    let path = dir.join("history.redb");
-    let id = (r.started_ms, std::process::id());
-    let db = open(&path, r.saved.is_none())?;
+    let archive = Archive::current(dir, r);
+    let id = archive.id;
+    let db = open(&archive.path, r.saved.is_none())?;
     let tx = db.begin_write().map_err(io::Error::other)?;
     {
         let mut sessions = tx.open_table(SESSIONS).map_err(io::Error::other)?;
@@ -74,7 +78,7 @@ pub fn save(dir: &Path, r: &Record) -> io::Result<Archive> {
             .map_err(io::Error::other)?;
     }
     tx.commit().map_err(io::Error::other)?;
-    Ok(Archive::Db(path, id))
+    Ok(archive)
 }
 
 pub fn save_before_switch(
@@ -94,76 +98,54 @@ pub fn save_before_switch(
 }
 
 pub fn list(dir: &Path) -> io::Result<Vec<Archive>> {
-    let mut files = Vec::new();
-    let entries = match fs::read_dir(dir) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(files),
-        other => other?,
-    };
-    for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        if !entry.file_type()?.is_file() {
-            continue;
-        }
-        if path.ends_with("history.redb") {
-            let db = open(&path, false)?;
-            let tx = db.begin_read().map_err(io::Error::other)?;
-            let table = match tx.open_table(SESSIONS) {
-                Ok(t) => t,
-                Err(redb::TableError::TableDoesNotExist(_)) => continue,
-                Err(e) => return Err(io::Error::other(e)),
-            };
-            for row in table.iter().map_err(io::Error::other)? {
-                let (id, _) = row.map_err(io::Error::other)?;
-                files.push(Archive::Db(path.clone(), id.value()));
-            }
-        } else if path.extension().is_some_and(|e| e == "json")
-            && let Some((a, b)) = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .and_then(|s| s.split_once('-'))
-            && let (Ok(ms), Ok(_)) = (a.parse(), b.parse::<u32>())
-        {
-            files.push(Archive::Legacy(path, ms));
-        }
+    let path = dir.join(DB_FILE);
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+        Ok(meta) if !meta.is_file() => return Ok(Vec::new()),
+        Ok(_) => (),
     }
-    files.sort_unstable_by_key(|file| std::cmp::Reverse(file.started_ms()));
+    let db = open(&path, false)?;
+    let tx = db.begin_read().map_err(io::Error::other)?;
+    let table = match tx.open_table(SESSIONS) {
+        Ok(table) => table,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+        Err(e) => return Err(io::Error::other(e)),
+    };
+    // 세션 키의 첫 필드가 시작 시각이므로 역순 순회로 최신 기록부터 반환
+    let mut files = Vec::new();
+    for row in table.iter().map_err(io::Error::other)?.rev() {
+        let (id, _) = row.map_err(io::Error::other)?;
+        files.push(Archive {
+            path: path.clone(),
+            id: id.value(),
+        });
+    }
     Ok(files)
 }
 
 pub fn delete(files: &[Archive]) -> io::Result<()> {
-    let mut ids = Vec::new();
-    let mut db_path = None;
-    for file in files {
-        if let Archive::Db(path, id) = file {
-            if db_path.replace(path).is_some_and(|p| p != path) {
-                return Err(io::ErrorKind::InvalidInput.into());
-            }
-            ids.push(*id);
+    let Some(first) = files.first() else {
+        return Ok(());
+    };
+    if files.iter().any(|file| file.path != first.path) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let db = open(&first.path, false)?;
+    let tx = db.begin_write().map_err(io::Error::other)?;
+    {
+        let mut sessions = tx.open_table(SESSIONS).map_err(io::Error::other)?;
+        let mut points = tx.open_table(POINTS).map_err(io::Error::other)?;
+        // 목록에 없는 실행 중 세션과 다른 프로세스가 새로 저장한 기록은 유지
+        for file in files {
+            let id = file.id;
+            sessions.remove(id).map_err(io::Error::other)?;
+            points
+                .retain_in((id, 0, 0)..=(id, u16::MAX, u64::MAX), |_, _| false)
+                .map_err(io::Error::other)?;
         }
     }
-    if let Some(path) = db_path {
-        let db = open(path, false)?;
-        let tx = db.begin_write().map_err(io::Error::other)?;
-        {
-            let mut sessions = tx.open_table(SESSIONS).map_err(io::Error::other)?;
-            let mut points = tx.open_table(POINTS).map_err(io::Error::other)?;
-            // 목록에 없는 실행 중 세션과 다른 프로세스가 새로 저장한 기록은 유지
-            for id in ids {
-                sessions.remove(id).map_err(io::Error::other)?;
-                points
-                    .retain_in((id, 0, 0)..=(id, u16::MAX, u64::MAX), |_, _| false)
-                    .map_err(io::Error::other)?;
-            }
-        }
-        tx.commit().map_err(io::Error::other)?;
-    }
-    for file in files {
-        if let Archive::Legacy(path, _) = file {
-            fs::remove_file(path)?;
-        }
-    }
-    Ok(())
+    tx.commit().map_err(io::Error::other)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,77 +160,71 @@ pub fn read(file: &Archive) -> io::Result<Record> {
     read_window(file, None)
 }
 pub fn read_window(file: &Archive, window: Option<&Window>) -> io::Result<Record> {
-    let r: Record = match file {
-        Archive::Legacy(path, _) => serde_json::from_slice(&fs::read(path)?)?,
-        Archive::Db(path, id) => {
-            let db = open(path, false)?;
-            let tx = db.begin_read().map_err(io::Error::other)?;
-            let sessions = tx.open_table(SESSIONS).map_err(io::Error::other)?;
-            let value = sessions
-                .get(*id)
-                .map_err(io::Error::other)?
-                .ok_or(io::ErrorKind::NotFound)?;
-            let mut r: Record = serde_json::from_slice(value.value())?;
-            if r.started_ms != id.0 || r.elapsed.as_secs() >= u64::MAX / 2 || !r.metadata_valid() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    tr().error.session_metadata,
-                ));
-            }
-            let points = tx.open_table(POINTS).map_err(io::Error::other)?;
-            let end = r.elapsed.as_secs();
-            r.saved = Some(end);
-            let from = window.map_or_else(|| r.retained_from(), |w| w.first);
-            let until = window.map_or(end + 1, |_| from.saturating_add(HISTORY_SECONDS));
-            for (code, s) in r.series_mut() {
-                let key = |sec| (*id, code, sec);
-                let decode = |row: Result<_, redb::StorageError>| {
-                    let (k, v): (
-                        redb::AccessGuard<'_, (Id, u16, u64)>,
-                        redb::AccessGuard<'_, u64>,
-                    ) = row.map_err(io::Error::other)?;
-                    Ok::<_, io::Error>((k.value().2, v.value()))
-                };
-                if let Some(w) = window
-                    && code < KEYBOARD_TOTAL
-                {
-                    // 빈도표에는 두 경계 직전의 누적값만 필요
-                    if let Some((a, b)) = w.selected {
-                        for bound in [a, b] {
-                            if let Some(row) = points
-                                .range(key(0)..key(bound))
-                                .map_err(io::Error::other)?
-                                .next_back()
-                            {
-                                let point = decode(row)?;
-                                if s.0.last() != Some(&point) {
-                                    s.0.push(point);
-                                }
-                            }
+    let Archive { path, id } = file;
+    let db = open(path, false)?;
+    let tx = db.begin_read().map_err(io::Error::other)?;
+    let sessions = tx.open_table(SESSIONS).map_err(io::Error::other)?;
+    let value = sessions
+        .get(*id)
+        .map_err(io::Error::other)?
+        .ok_or(io::ErrorKind::NotFound)?;
+    let mut r: Record = serde_json::from_slice(value.value())?;
+    if r.started_ms != id.0 || r.elapsed.as_secs() >= u64::MAX / 2 || !r.metadata_valid() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            tr().error.session_metadata,
+        ));
+    }
+    let points = tx.open_table(POINTS).map_err(io::Error::other)?;
+    let end = r.elapsed.as_secs();
+    r.saved = Some(end);
+    let from = window.map_or_else(|| r.retained_from(), |w| w.first);
+    let until = window.map_or(end + 1, |_| from.saturating_add(HISTORY_SECONDS));
+    for (code, s) in r.series_mut() {
+        let key = |sec| (*id, code, sec);
+        let decode = |row: Result<_, redb::StorageError>| {
+            let (k, v): (
+                redb::AccessGuard<'_, (Id, u16, u64)>,
+                redb::AccessGuard<'_, u64>,
+            ) = row.map_err(io::Error::other)?;
+            Ok::<_, io::Error>((k.value().2, v.value()))
+        };
+        if let Some(w) = window
+            && code < KEYBOARD_TOTAL
+        {
+            // 빈도표에는 두 경계 직전의 누적값만 필요
+            if let Some((a, b)) = w.selected {
+                for bound in [a, b] {
+                    if let Some(row) = points
+                        .range(key(0)..key(bound))
+                        .map_err(io::Error::other)?
+                        .next_back()
+                    {
+                        let point = decode(row)?;
+                        if s.0.last() != Some(&point) {
+                            s.0.push(point);
                         }
                     }
-                    continue;
-                }
-                for row in points
-                    .range(key(0)..key(from))
-                    .map_err(io::Error::other)?
-                    .rev()
-                    .take(2)
-                {
-                    s.0.push(decode(row)?);
-                }
-                s.0.reverse();
-                for row in points
-                    .range(key(from)..key(until))
-                    .map_err(io::Error::other)?
-                {
-                    s.0.push(decode(row)?);
                 }
             }
-            r
+            continue;
         }
-    };
-    let mut r = r;
+        for row in points
+            .range(key(0)..key(from))
+            .map_err(io::Error::other)?
+            .rev()
+            .take(2)
+        {
+            s.0.push(decode(row)?);
+        }
+        s.0.reverse();
+        for row in points
+            .range(key(from)..key(until))
+            .map_err(io::Error::other)?
+        {
+            s.0.push(decode(row)?);
+        }
+    }
     let ordered = r
         .series_mut()
         .all(|(_, s)| s.0.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1));
@@ -281,16 +257,17 @@ mod tests {
             session.press(key, Duration::from_secs(sec));
         }
         session.pause(Duration::from_secs(5));
-        let path = std::env::temp_dir().join(format!("rskey-invalid-{}.json", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rskey-invalid-{}", std::process::id()));
         let valid = serde_json::to_value(&session.record).unwrap();
-        fs::write(&path, serde_json::to_vec(&valid).unwrap()).unwrap();
+        let file = save(&dir, &session.record).unwrap();
         assert_eq!(
-            read(&Archive::Legacy(path.clone(), 0))
+            read(&file)
                 .unwrap()
                 .counts(false)
                 .peak(Duration::from_secs(5)),
             Some((0, 2))
         );
+        delete(&[file]).unwrap();
         for (field, value) in [
             ("all", serde_json::json!([[1, 2], [2, 3], [4, 4]])),
             ("all", serde_json::json!([[0, 1], [2, 3], [4, 4]])),
@@ -302,17 +279,41 @@ mod tests {
         ] {
             let mut bad = valid.clone();
             bad[field] = value;
-            fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+            let record = serde_json::from_value(bad).unwrap();
+            let file = save(&dir, &record).unwrap();
             assert_eq!(
-                read(&Archive::Legacy(path.clone(), 0))
-                    .err()
-                    .unwrap()
-                    .kind(),
+                read(&file).err().unwrap().kind(),
                 io::ErrorKind::InvalidData
             );
+            delete(&[file]).unwrap();
         }
-        fs::remove_file(path).unwrap();
+        fs::remove_file(dir.join(DB_FILE)).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
+
+    #[test]
+    fn only_database_sessions_are_listed_and_deleted() {
+        let dir = std::env::temp_dir().join(format!("rskey-db-only-{}", std::process::id()));
+        assert!(list(&dir).unwrap().is_empty());
+        fs::create_dir(&dir).unwrap();
+        let json = dir.join("1234-1.json");
+        fs::write(&json, b"{}").unwrap();
+        assert!(list(&dir).unwrap().is_empty());
+        assert!(!dir.join(DB_FILE).exists());
+        let mut record = Record::default();
+        let first = save(&dir, &record).unwrap();
+        record.started_ms += 1;
+        let second = save(&dir, &record).unwrap();
+        let files = list(&dir).unwrap();
+        assert_eq!(files, [second, first]);
+        delete(&files).unwrap();
+        assert!(list(&dir).unwrap().is_empty());
+        assert_eq!(fs::read(&json).unwrap(), b"{}");
+        fs::remove_file(json).unwrap();
+        fs::remove_file(dir.join(DB_FILE)).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
     #[test]
     fn incremental_sessions_round_trip_and_range_queries() {
         use crate::layout::MOUSE;
@@ -368,14 +369,9 @@ mod tests {
             );
             assert_eq!(older.counts(true).at(start), u64::from(start % 2 == 0));
         }
-        let legacy = dir.join("1234-1.json");
-        fs::write(&legacy, serde_json::to_vec(&Record::default()).unwrap()).unwrap();
-        let files = list(&dir).unwrap();
-        assert_eq!(files.len(), 2);
         delete(&[file]).unwrap();
-        assert_eq!(read(&files[1]).unwrap().total(), 0);
-        delete(&files[1..]).unwrap();
-        fs::remove_file(dir.join("history.redb")).unwrap();
+        assert!(list(&dir).unwrap().is_empty());
+        fs::remove_file(dir.join(DB_FILE)).unwrap();
         fs::remove_dir(dir).unwrap();
     }
     #[test]
@@ -390,7 +386,7 @@ mod tests {
         s.resume(Duration::from_secs(60));
         s.press(3, Duration::from_secs(61));
         s.pause(Duration::from_secs(125));
-        let db = dir.join("history.redb");
+        let db = dir.join(DB_FILE);
         let moved = dir.join("offline");
         fs::rename(&db, &moved).unwrap();
         assert!(save(&dir, &s.record).is_err());
@@ -454,7 +450,7 @@ mod tests {
         assert_eq!(r.counts(false).peak(r.elapsed), Some((0, 100)));
         assert!(max_points <= 310);
         times.sort();
-        let db = dir.join("history.redb");
+        let db = dir.join(DB_FILE);
         println!(
             "8h redb: total={} max_points_after_commit={max_points} peak_series_capacity_bytes_after_commit={peak_capacity} bytes={} saves={} p50={:?} p99={:?}",
             r.total(),
@@ -484,7 +480,7 @@ mod tests {
         assert_eq!(read(&p).unwrap().counts(false).frequency(0, 1), [(3, 1)]);
         delete(&[p]).unwrap();
         assert!(list(&dir).unwrap().is_empty());
-        fs::remove_file(dir.join("history.redb")).unwrap();
+        fs::remove_file(dir.join(DB_FILE)).unwrap();
         fs::remove_dir(dir).unwrap();
     }
 }

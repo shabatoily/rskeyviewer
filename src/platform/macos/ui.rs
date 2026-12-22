@@ -1,21 +1,23 @@
 use super::render::{TileCache, fill, text};
 use super::*;
 use crate::layout::{HEIGHT, WIDTH};
-use crate::messages::{common, editor, error as errors, menu};
 use objc2::{runtime::AnyObject, sel};
 const BAR: i32 = 56;
 const PANEL_X: i32 = WIDTH + 24;
 const PANEL_WIDTH: i32 = 288;
 const EDIT_WIDTH: i32 = PANEL_X + PANEL_WIDTH + 12;
 const EDIT_HEIGHT: i32 = HEIGHT + BAR + 12;
-const SECTIONS: [(&str, i32, i32); 6] = [
-    (editor::KEYS, 8, 62),
-    (common::MOUSE, 76, 108),
-    (editor::COUNTERS, 190, 58),
-    (editor::OVERLAY, 254, 84),
-    (editor::APPEARANCE, 344, 84),
-    (editor::PRESETS, 434, 124),
-];
+fn sections() -> [(&'static str, i32, i32); 6] {
+    let strings = tr();
+    [
+        (strings.editor.keys, 8, 62),
+        (strings.common.mouse, 76, 108),
+        (strings.editor.counters, 190, 58),
+        (strings.editor.overlay, 254, 84),
+        (strings.editor.appearance, 344, 84),
+        (strings.editor.presets, 434, 124),
+    ]
+}
 pub(super) fn rect(x: i32, y: i32, w: i32, h: i32) -> NSRect {
     NSRect::new(NSPoint::new(x as _, y as _), NSSize::new(w as _, h as _))
 }
@@ -45,8 +47,8 @@ define_class!(
                     v.recover_monitoring();
                     if !v.state.borrow().monitoring{
                         let alert=NSAlert::new(self.mtm());
-                        alert.setMessageText(ns_string!(errors::MONITORING_PAUSED));
-                        alert.setInformativeText(ns_string!(errors::MONITORING_HELP));
+                        alert.setMessageText(&NSString::from_str(tr().error.monitoring_paused));
+                        alert.setInformativeText(&NSString::from_str(tr().error.monitoring_help));
                         alert.runModal();
                     }
                 }
@@ -131,7 +133,7 @@ impl Canvas {
                 return;
             }
             if code >= MOUSE || labels::name(code).is_empty() {
-                e.message = editor::UNSUPPORTED.into()
+                e.message = tr().editor.unsupported.into()
             } else {
                 match layout.add_sized(code, builtins::key_size(code)) {
                     Ok(i) => {
@@ -149,6 +151,7 @@ impl Canvas {
     }
 }
 fn editor_buttons() -> [(&'static str, NSRect); 25] {
+    let strings = tr();
     let [
         (_, keys, _),
         (_, mouse, _),
@@ -156,35 +159,38 @@ fn editor_buttons() -> [(&'static str, NSRect); 25] {
         (_, overlay, _),
         (_, style, _),
         (_, presets, _),
-    ] = SECTIONS;
+    ] = sections();
     let panel = |x, y, w| rect(PANEL_X + x, y, w, 32);
     // 배열 인덱스는 기존 action 태그와 일치해야 함
     [
-        (editor::ADD, panel(8, keys + 26, 102)),
-        (editor::REMOVE, panel(110, keys + 26, 94)),
-        (editor::GRID, panel(216, keys + 26, 68)),
-        (editor::COUNTS, panel(18, counters + 24, 124)),
-        (common::KPS, panel(154, counters + 24, 120)),
-        (editor::ON_TOP, panel(18, overlay + 23, 124)),
-        (editor::CLEAR_BACKGROUND, panel(154, overlay + 23, 120)),
-        (editor::CLICK_THROUGH, panel(18, overlay + 49, 124)),
-        (common::CANCEL, panel(8, EDIT_HEIGHT - 56, 136)),
-        (editor::DONE, panel(144, EDIT_HEIGHT - 56, 136)),
-        (editor::UNDO_BATCH, rect(718, BAR - 40, 134, 32)),
-        (editor::SWITCH, panel(8, presets + 24, 272)),
-        (editor::NEW, panel(8, presets + 56, 136)),
-        (editor::DUPLICATE, panel(144, presets + 56, 136)),
-        (editor::RENAME, panel(8, presets + 88, 136)),
-        (editor::DELETE, panel(144, presets + 88, 136)),
-        (editor::ALL_KEYS, panel(8, style + 22, 136)),
-        (editor::SELECTED, panel(144, style + 22, 136)),
-        (editor::USE_COMMON, panel(8, style + 50, 272)),
-        (editor::LEFT, panel(18, mouse + 22, 124)),
-        (editor::RIGHT, panel(154, mouse + 22, 120)),
-        (editor::MIDDLE, panel(18, mouse + 48, 124)),
-        (editor::BUTTON_4, panel(154, mouse + 48, 120)),
-        (editor::BUTTON_5, panel(18, mouse + 74, 124)),
-        (editor::SHOW_CPS, panel(154, mouse + 74, 124)),
+        (strings.editor.add, panel(8, keys + 26, 102)),
+        (strings.editor.remove, panel(110, keys + 26, 94)),
+        (strings.editor.grid, panel(216, keys + 26, 68)),
+        (strings.editor.counts, panel(18, counters + 24, 124)),
+        (strings.common.kps, panel(154, counters + 24, 120)),
+        (strings.editor.on_top, panel(18, overlay + 23, 124)),
+        (
+            strings.editor.clear_background,
+            panel(154, overlay + 23, 120),
+        ),
+        (strings.editor.click_through, panel(18, overlay + 49, 124)),
+        (strings.common.cancel, panel(8, EDIT_HEIGHT - 56, 136)),
+        (strings.editor.done, panel(144, EDIT_HEIGHT - 56, 136)),
+        (strings.editor.undo_batch, rect(718, BAR - 40, 134, 32)),
+        (strings.editor.switch, panel(8, presets + 24, 272)),
+        (strings.editor.new, panel(8, presets + 56, 136)),
+        (strings.editor.duplicate, panel(144, presets + 56, 136)),
+        (strings.editor.rename, panel(8, presets + 88, 136)),
+        (strings.editor.delete, panel(144, presets + 88, 136)),
+        (strings.editor.all_keys, panel(8, style + 22, 136)),
+        (strings.editor.selected, panel(144, style + 22, 136)),
+        (strings.editor.use_common, panel(8, style + 50, 272)),
+        (strings.editor.left, panel(18, mouse + 22, 124)),
+        (strings.editor.right, panel(154, mouse + 22, 120)),
+        (strings.editor.middle, panel(18, mouse + 48, 124)),
+        (strings.editor.button_4, panel(154, mouse + 48, 120)),
+        (strings.editor.button_5, panel(18, mouse + 74, 124)),
+        (strings.editor.show_cps, panel(154, mouse + 74, 124)),
     ]
 }
 
@@ -209,7 +215,7 @@ pub(super) fn create(mtm: MainThreadMarker) -> Result<Controls, &'static str> {
         (w, objc2::msg_send![Canvas::alloc(mtm),initWithFrame:frame])
     };
     window.setContentView(Some(&canvas));
-    window.setTitle(ns_string!(common::APP));
+    window.setTitle(&NSString::from_str(tr().common.app));
     let mut buttons = vec![];
     for (i, (title, frame)) in editor_buttons().into_iter().enumerate() {
         // action:의 인자는 해당 버튼이며 캔버스는 창과 함께 유지
@@ -230,23 +236,26 @@ pub(super) fn create(mtm: MainThreadMarker) -> Result<Controls, &'static str> {
         buttons.push(button);
     }
     let status = NSStatusBar::systemStatusBar().statusItemWithLength(-1.);
-    let b = status.button(mtm).ok_or(errors::MENU_BAR)?;
-    b.setTitle(ns_string!(menu::ACTIVE));
+    let b = status.button(mtm).ok_or(tr().error.menu_bar)?;
+    b.setTitle(&NSString::from_str(tr().menu.active));
     // NSMenuItem은 하나의 메뉴에만 속하므로 두 진입점에 각각 생성
     let commands = || {
-        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!(common::APP));
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(tr().common.app));
         let menu_items = [
-            (ns_string!(menu::EDIT), sel!(editLayout:)),
-            (ns_string!(menu::SWITCH), sel!(switchPreset:)),
-            (ns_string!(common::HISTORY), sel!(showHistory:)),
-            (ns_string!(menu::RETRY), sel!(retryMonitoring:)),
-            (ns_string!(menu::QUIT), sel!(quitApp:)),
+            (tr().menu.edit, sel!(editLayout:)),
+            (tr().menu.switch, sel!(switchPreset:)),
+            (tr().common.history, sel!(showHistory:)),
+            (tr().menu.retry, sel!(retryMonitoring:)),
+            (tr().menu.quit, sel!(quitApp:)),
         ];
         for (title, action) in menu_items {
             // 메뉴 항목의 대상은 창과 함께 유지되는 캔버스
             unsafe {
-                let item =
-                    menu.addItemWithTitle_action_keyEquivalent(title, Some(action), ns_string!(""));
+                let item = menu.addItemWithTitle_action_keyEquivalent(
+                    &NSString::from_str(title),
+                    Some(action),
+                    ns_string!(""),
+                );
                 item.setTarget(Some(&canvas));
             }
         }
@@ -255,7 +264,7 @@ pub(super) fn create(mtm: MainThreadMarker) -> Result<Controls, &'static str> {
     status.setMenu(Some(&commands()));
     let bar = NSMenu::new(mtm);
     let app_item = NSMenuItem::new(mtm);
-    app_item.setTitle(ns_string!(common::APP));
+    app_item.setTitle(&NSString::from_str(tr().common.app));
     bar.addItem(&app_item);
     app_item.setSubmenu(Some(&commands()));
     NSApplication::sharedApplication(mtm).setMainMenu(Some(&bar));
@@ -337,7 +346,7 @@ impl Viewer {
                     let mut next = presets.clone();
                     next.update(layout.clone());
                     if let Err(err) = next.save(&self.path) {
-                        e.message = common::save_failed(err);
+                        e.message = tr().common.save_failed(err);
                         self.redraw();
                         return;
                     }
@@ -402,17 +411,17 @@ impl Viewer {
         }
         self.buttons[24].setEnabled(!batch && l.has_mouse());
         self.buttons[24].setState(l.show_cps() as _);
-        self.buttons[0].setTitle(if batch {
-            ns_string!(editor::FINISH)
+        self.buttons[0].setTitle(&NSString::from_str(if batch {
+            tr().editor.finish
         } else {
-            ns_string!(editor::ADD)
-        });
+            tr().editor.add
+        }));
         let toggles = [l.grid, l.counts, l.kps, l.top, l.clear, l.passthrough];
         for (b, on) in self.buttons[2..8].iter().zip(toggles) {
             b.setState(on as _);
         }
         if edit {
-            let title = editor::window_title(&s.presets.active);
+            let title = tr().common.window_title(&s.presets.active);
             self.window.setTitle(&NSString::from_str(&title));
         }
         // 편집 창을 가운데로 옮겨도 보기 복귀 시 기존 오버레이 위치 유지
@@ -477,8 +486,8 @@ define_class!(
                 let area = self.bounds();
                 fill(area, &NSColor::darkGrayColor(), 6.);
                 let l=&v.state.borrow().layout;
-                if l.kps { v.displayed_kps.draw(self, 0, common::KPS); }
-                if l.show_cps() { v.displayed_cps.draw(self, if l.kps {88} else {0}, common::CPS); }
+                if l.kps { v.displayed_kps.draw(self, 0, tr().common.kps); }
+                if l.show_cps() { v.displayed_cps.draw(self, if l.kps {88} else {0}, tr().common.cps); }
             })
         }
     }
@@ -581,13 +590,13 @@ impl Viewer {
             self.schedule();
             let a = self.canvas.bounds();
             fill(a, &NSColor::darkGrayColor(), 6.);
-            text(editor::PAUSED, a, 14., &NSColor::whiteColor());
+            text(tr().editor.paused, a, 14., &NSColor::whiteColor());
             return;
         }
         let y0 = if edit { BAR } else { 12 };
         if let Some(e) = &s.editor {
             fill(self.canvas.bounds(), &NSColor::windowBackgroundColor(), 0.);
-            for (title, top, height) in SECTIONS {
+            for (title, top, height) in sections() {
                 fill(
                     rect(PANEL_X, top, PANEL_WIDTH, height),
                     &NSColor::controlBackgroundColor(),
@@ -603,13 +612,13 @@ impl Viewer {
             let hint = if !e.message.is_empty() {
                 &e.message
             } else if e.batch.is_some() {
-                editor::BATCH_HINT
+                tr().editor.batch_hint
             } else if e.first_run && !s.layout.tiles.is_empty() {
-                editor::FIRST_RUN_HINT
+                tr().editor.first_run_hint
             } else if s.layout.tiles.is_empty() {
-                editor::EMPTY_HINT
+                tr().editor.empty_hint
             } else {
-                editor::DRAG_HINT
+                tr().editor.drag_hint
             };
             text(
                 hint,
@@ -620,7 +629,7 @@ impl Viewer {
             if e.batch.is_none() {
                 let a = rect(718, BAR - 39, 134, 30);
                 fill(a, &NSColor::controlBackgroundColor(), 7.);
-                text(editor::PREVIEW, a, 13., &NSColor::labelColor());
+                text(tr().editor.preview, a, 13., &NSColor::labelColor());
             }
             fill(
                 rect(12, BAR, WIDTH, HEIGHT),

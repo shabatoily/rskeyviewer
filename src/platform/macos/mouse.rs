@@ -1,5 +1,4 @@
 use super::*;
-use crate::messages::{error as errors, menu};
 
 pub(super) fn button(kind: CGEventType, number: i64) -> Option<(u16, bool)> {
     let index = match kind {
@@ -94,15 +93,15 @@ impl Viewer {
         if enabled {
             *slot = subscribe();
             if slot.is_none() {
-                eprintln!("{}", errors::MOUSE_MONITOR);
+                eprintln!("{}", tr().error.mouse_monitor);
                 if let Some(b) = self.status.button(self.window.mtm()) {
-                    b.setTitle(ns_string!(menu::MOUSE_PAUSED));
+                    b.setTitle(&NSString::from_str(tr().menu.mouse_paused));
                 }
                 return;
             }
         }
         if monitoring && let Some(b) = self.status.button(self.window.mtm()) {
-            b.setTitle(ns_string!(menu::ACTIVE));
+            b.setTitle(&NSString::from_str(tr().menu.active));
         }
     }
 }

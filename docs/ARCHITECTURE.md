@@ -35,7 +35,9 @@ flowchart TB
         history --> labels
     end
     subgraph shared["src/ · 공통 로직"]
-        messages["messages.rs<br/>화면 문구 · 표시 형식 · 오류 메시지"]
+        messages["messages.rs<br/>언어 선택 · 표시 형식"]
+        messages --> catalog["messages/catalog.rs<br/>번역 항목 정의"]
+        messages --> locales["locales/en.json · ko.json<br/>내장 번역 리소스"]
         keys["keys.rs · Key / Kps<br/>키 강조 상태 · 초당 입력 수"]
         stats["stats.rs · Session / Record<br/>세션 집계 · 구간 통계"]
         layout["layout.rs · Layout / Tile<br/>키 배치 · 크기"]
@@ -60,7 +62,9 @@ flowchart TB
 ```
 
 - `main.rs`의 `#[path]` 속성으로 `platform/macos/mod.rs`를 `platform` 모듈로 직접 연결. macOS 이외의 대상에서는 지원 안내 출력 후 종료.
-- [messages.rs](../src/messages.rs)에 메뉴·편집기·프리셋·스타일·통계·오류 문구를 용도별로 관리. 동적 문장은 숫자와 이름을 받아 전체 문장을 구성. 현재 영어만 지원.
+- [messages.rs](../src/messages.rs)에서 `RSKEYVIEWER_LANG` → macOS `NSLocale::preferredLanguages` 순으로 지원 언어 탐색. 지역 코드와 대소문자 무시. 일치하는 언어가 없으면 영어 사용
+- [영어](../locales/en.json)·[한국어](../locales/ko.json) 리소스는 바이너리에 포함. 시작 시 선택된 언어만 [Catalog](../src/messages/catalog.rs)로 역직렬화하고 `OnceLock`으로 공유. 입력마다 파일 접근이나 문자열 키 검색 없음
+- 번역 항목 추가 시 두 JSON 파일과 구조체를 함께 변경. 동적 값의 중괄호 자리표시자 유지. 원본 문자열을 빌려 쓰므로 따옴표·줄바꿈 등 JSON 이스케이프가 필요한 값은 사용하지 않음
 - 물리 키·마우스 타일 표기는 [labels.rs](../src/platform/macos/labels.rs)에 유지. 저장 데이터와 연결되는 프리셋 이름과 글꼴 식별자도 번역 대상에서 제외.
 - 입력 경로는 `mod.rs`의 `on_event` → `State::input` → `ui.rs`의 `Viewer::queue_key` 순서. 메인 큐에서 `Viewer::flush_keys` → `Viewer::invalidate_key` 실행. 실제 렌더링은 AppKit의 `drawRect:` 호출 시 수행.
 - `layout.rs`는 타일과 레이아웃에 `Style`을 적용하고, `presets.rs`는 프리셋별 `Layout`을 관리.

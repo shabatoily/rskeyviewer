@@ -1,4 +1,4 @@
-use crate::messages::{editor, error as errors};
+use crate::messages::tr;
 use crate::presets::Style;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -75,7 +75,7 @@ impl Layout {
     }
     pub fn add_sized(&mut self, code: u16, (w, h): (i32, i32)) -> Result<usize, &'static str> {
         if self.tiles.iter().any(|t| t.code == code) {
-            return Err(editor::REGISTERED);
+            return Err(tr().editor.registered);
         }
         // 크기가 다른 타일의 오른쪽·아래 경계부터 탐색. 여백을 둘 수 없을 때만 맞닿는 배치 허용
         for gap in [8, 0] {
@@ -115,7 +115,7 @@ impl Layout {
                 }
             }
         }
-        Err(editor::NO_SPACE)
+        Err(tr().editor.no_space)
     }
     pub fn validate(&self) -> io::Result<()> {
         let layout = self;
@@ -129,7 +129,7 @@ impl Layout {
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    errors::INVALID_LAYOUT,
+                    tr().error.invalid_layout,
                 ));
             }
         }

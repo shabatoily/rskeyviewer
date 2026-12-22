@@ -345,7 +345,7 @@ impl Rate {
             return layout.draw(area);
         }
         let layout = TextLayout::new(
-            &crate::messages::common::rate(value, unit),
+            &format!("{value} {unit}"),
             area,
             13.,
             "System",

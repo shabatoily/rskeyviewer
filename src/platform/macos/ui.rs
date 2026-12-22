@@ -272,6 +272,7 @@ pub(super) fn create(mtm: MainThreadMarker) -> Result<Controls, &'static str> {
 }
 impl Viewer {
     pub(super) fn edit(&self) {
+        log::info!("Layout editor opened");
         let mut s = self.state.borrow_mut();
         if s.editor.is_none() {
             s.editor = Some(Editor {
@@ -341,15 +342,18 @@ impl Viewer {
             7 => layout.passthrough = !layout.passthrough,
             8 | 9 => {
                 if tag == 8 {
+                    log::info!("Layout editing cancelled");
                     *layout = e.original.clone()
                 } else {
                     let mut next = presets.clone();
                     next.update(layout.clone());
                     if let Err(err) = next.save(&self.path) {
+                        log::error!("Failed to save layout: {err}");
                         e.message = tr().common.save_failed(err);
                         self.redraw();
                         return;
                     }
+                    log::info!("Layout saved");
                     *presets = next;
                 }
                 if layout.tiles.is_empty() || (tag == 8 && e.first_run) {
@@ -559,6 +563,18 @@ impl Viewer {
     }
 
     pub(super) fn flush_keys(&self) {
+        // 입력 콜백의 파일 I/O를 피하고 키 코드와 개별 이벤트 순서는 기록하지 않음
+        if log::log_enabled!(target: "rskeyviewer::input", log::Level::Debug) {
+            let now = self.start.elapsed();
+            if self
+                .last_input_log
+                .get()
+                .is_none_or(|last| now - last >= Duration::from_secs(1))
+            {
+                self.last_input_log.set(Some(now));
+                log::debug!(target: "rskeyviewer::input", "Input activity: session_total={}", self.state.borrow().session.record.total());
+            }
+        }
         // 대기 중 레이아웃이 바뀔 수 있으므로 현재 인덱스로 영역을 다시 조회
         for code in self.dirty_keys.borrow_mut().drain(..) {
             self.invalidate_key(code);

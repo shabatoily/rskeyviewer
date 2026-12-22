@@ -61,6 +61,11 @@ define_class!(
                 }
             })
         }
+        #[unsafe(method(applicationWillTerminate:))]
+        fn will_terminate(&self, _: &NSNotification) {
+            log::info!("Application terminating");
+            log::logger().flush();
+        }
         #[unsafe(method(applicationShouldTerminate:))]
         fn terminate(&self, _: &NSApplication) -> NSApplicationTerminateReply {
             let mut reply = NSApplicationTerminateReply::TerminateNow;
@@ -211,6 +216,7 @@ struct Viewer {
     timer: RefCell<Option<(Duration, Retained<NSTimer>)>>,
     pending: RefCell<Vec<Refresh>>,
     dirty_keys: RefCell<Vec<u16>>,
+    last_input_log: Cell<Option<Duration>>,
     tile_cache: RefCell<Vec<Option<render::TileCache>>>,
     path: PathBuf,
     history: history::History,
@@ -289,6 +295,7 @@ impl Viewer {
             displayed_cps: render::Rate::default(),
             pending: RefCell::default(),
             dirty_keys: RefCell::default(),
+            last_input_log: Cell::new(None),
             tile_cache: RefCell::default(),
             path,
             history: history::History::default(),
@@ -301,6 +308,7 @@ impl Viewer {
         })
     }
     fn pause_monitoring(&self, sleep: bool) {
+        log::info!("Monitoring paused (sleep={sleep})");
         let mut s = self.state.borrow_mut();
         s.sleeping |= sleep;
         s.interrupt(self.start.elapsed());
@@ -316,6 +324,11 @@ impl Viewer {
             CGEvent::tap_enable(tap, true);
         }
         let ready = self.monitoring_ready();
+        if ready {
+            log::info!("Monitoring resumed");
+        } else {
+            log::error!("Failed to resume input monitoring");
+        }
         let mut s = self.state.borrow_mut();
         s.sleeping = false;
         s.recover(self.start.elapsed(), ready, held);
@@ -477,8 +490,14 @@ pub fn run() -> Result<(), &'static str> {
         #[cfg(not(feature = "latency-check"))]
         return Err("Rebuild with --features latency-check");
     }
-    let path = PathBuf::from(std::env::var_os("HOME").ok_or(tr().error.home)?)
-        .join("Library/Application Support/rskeyviewer/settings.json");
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or(tr().error.home)?);
+    let _logger = crate::logging::init(&home);
+    log::info!("Starting rskeyviewer {}", env!("CARGO_PKG_VERSION"));
+    let path = home.join("Library/Application Support/rskeyviewer/settings.json");
+    launch(mtm, path).inspect_err(|error| log::error!("Startup failed: {error}"))
+}
+
+fn launch(mtm: MainThreadMarker, path: PathBuf) -> Result<(), &'static str> {
     let (presets, first_run) = builtins::load(&path).map_err(|_| tr().error.read_settings)?;
     if !CGPreflightListenEventAccess() && !CGRequestListenEventAccess() {
         return Err(tr().error.allow_input);
@@ -546,6 +565,7 @@ pub fn run() -> Result<(), &'static str> {
             None,
         );
     }
+    log::info!("Keyboard monitoring started (first_run={first_run})");
     app.run();
 
     Ok(())

@@ -78,6 +78,11 @@ pub fn save(dir: &Path, r: &Record) -> io::Result<Archive> {
             .map_err(io::Error::other)?;
     }
     tx.commit().map_err(io::Error::other)?;
+    log::debug!(
+        "History saved: elapsed_seconds={}, session_total={}",
+        r.elapsed.as_secs(),
+        r.total()
+    );
     Ok(archive)
 }
 
@@ -145,7 +150,9 @@ pub fn delete(files: &[Archive]) -> io::Result<()> {
                 .map_err(io::Error::other)?;
         }
     }
-    tx.commit().map_err(io::Error::other)
+    tx.commit().map_err(io::Error::other)?;
+    log::info!("Deleted {} saved session(s)", files.len());
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

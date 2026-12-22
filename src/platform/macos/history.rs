@@ -294,7 +294,7 @@ impl Viewer {
                         v.history.saved_count.set(count);
                     }
                     Err(e) => {
-                        eprintln!("History checkpoint failed: {e}");
+                        log::error!("History checkpoint failed: {e}");
                         v.schedule_checkpoint(60.);
                     }
                 }
@@ -323,6 +323,7 @@ impl Viewer {
         }
     }
     pub(super) fn show_history(&self) {
+        log::info!("History window opened");
         let mtm = self.window.mtm();
         let w = self.history.window.get_or_init(|| make_window(mtm));
         NSApplication::sharedApplication(mtm).activate();
@@ -385,7 +386,9 @@ impl Viewer {
     pub(super) fn reload(&self) {
         let dir = self.dir();
         self.job(
-            move || storage::list(&dir),
+            move || {
+                storage::list(&dir).inspect_err(|e| log::error!("Failed to list sessions: {e}"))
+            },
             |v, files| {
                 if let Ok(mut files) = files {
                     let s = v.state.borrow();
@@ -403,7 +406,11 @@ impl Viewer {
     }
     fn load_record(&self, path: Archive) {
         self.job(
-            move || storage::read(&path).map(|r| (path, r)),
+            move || {
+                storage::read(&path)
+                    .inspect_err(|e| log::error!("Failed to load session: {e}"))
+                    .map(|r| (path, r))
+            },
             |v, result| {
                 if let Ok(data) = result {
                     let mut p = v.history.page.borrow_mut();
@@ -432,7 +439,10 @@ impl Viewer {
             return;
         }
         self.job(
-            move || storage::delete(&files),
+            move || {
+                storage::delete(&files)
+                    .inspect_err(|e| log::error!("Failed to delete session history: {e}"))
+            },
             |v, result| {
                 if result.is_ok() {
                     let mut p = v.history.page.borrow_mut();
@@ -445,6 +455,7 @@ impl Viewer {
         )
     }
     pub(super) fn restart(&self) {
+        log::info!("New session started");
         let mut s = self.state.borrow_mut();
         self.history.saved_count.set(0);
         s.session = Session::default();
@@ -518,7 +529,11 @@ impl Viewer {
                     drop(s);
                     if let Some(file) = checkpoint {
                         self.job(
-                            move || storage::delete(&[file]),
+                            move || {
+                                storage::delete(&[file]).inspect_err(|e| {
+                                    log::error!("Failed to delete session history: {e}")
+                                })
+                            },
                             |v, result| {
                                 if result.is_ok() {
                                     v.restart()
@@ -557,6 +572,7 @@ impl Viewer {
         s.cps = Kps::default();
         self.redraw();
         if s.session.record.total() == 0 {
+            log::info!("Empty session ended (quit={quit})");
             return Reply::TerminateNow;
         }
         let dir = self.dir();
@@ -571,6 +587,9 @@ impl Viewer {
             move |v, result| {
                 let (record, saved) = result.unwrap();
                 let ok = saved.is_ok();
+                if ok {
+                    log::info!("Session ended (quit={quit})");
+                }
                 match saved {
                     Ok(path) if !quit => {
                         let mut p = v.history.page.borrow_mut();
@@ -582,6 +601,7 @@ impl Viewer {
                     }
                     Ok(_) => (),
                     Err(err) => {
+                        log::error!("Failed to save session: {err}");
                         let mut s = v.state.borrow_mut();
                         s.session.record = record;
                         s.session.stopped = false;
@@ -677,7 +697,10 @@ impl Viewer {
                 if !self.history.busy.get() {
                     let query = request.clone();
                     self.job(
-                        move || storage::read_window(&query.file, Some(&query)),
+                        move || {
+                            storage::read_window(&query.file, Some(&query))
+                                .inspect_err(|e| log::error!("Failed to read history range: {e}"))
+                        },
                         move |v, result| {
                             v.history.page.borrow_mut().older = Some((request, result.ok()));
                         },

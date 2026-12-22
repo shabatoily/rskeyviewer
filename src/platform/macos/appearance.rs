@@ -61,6 +61,7 @@ impl Viewer {
         };
         if next != self.state.borrow().presets {
             if let Err(e) = next.save(&self.path) {
+                log::error!("Failed to save settings on quit: {e}");
                 self.message(&tr().common.save_failed(e));
                 return false;
             }
@@ -154,6 +155,7 @@ impl Viewer {
                 v.window.setIgnoresMouseEvents(false);
                 let (record, next, saved) = result.unwrap();
                 if let Err(e) = saved {
+                    log::error!("Failed to save preset changes: {e}");
                     if let Some(r) = record {
                         v.state.borrow_mut().session.record = r
                     }
@@ -164,6 +166,7 @@ impl Viewer {
                     return;
                 }
                 let mut s = v.state.borrow_mut();
+                log::info!("Preset changes saved (switched={switch})");
                 s.layout = next.current().clone();
                 s.editor = Some(Editor {
                     original: s.layout.clone(),

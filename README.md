@@ -103,6 +103,25 @@ RSKEYVIEWER_LANG=en rskeyviewer
 - 입력이 있으면 약 60초 간격으로 `~/Library/Application Support/rskeyviewer/sessions/history.redb`에 저장. 세션 종료·정상 종료·프리셋 전환 시 남은 입력 저장.
 - 비정상 종료 후 마지막 저장분까지 **Statistics & history**에서 조회. 아직 저장하지 못한 입력은 유실 가능. 이전 버전의 개별 JSON 기록은 목록에 표시되지 않으며 자동 변환·삭제하지 않음. [저장 구조와 복구](docs/STORAGE.md) 참조.
 
+## 로그
+
+기본 로그 파일은 `~/Library/Logs/rskeyviewer/rskeyviewer_rCURRENT.log`. 기본 레벨은 `info`. 파일당 약 5 MiB, 현재 파일 외에 이전 파일 최대 3개 보관. 오류는 표준 오류로도 출력.
+
+| 레벨 | 기록 내용 |
+| --- | --- |
+| `info` | 앱 시작·종료, 입력 감지 상태 변경, 설정 저장, 세션 시작·종료 및 삭제 |
+| `debug` | 입력 활동 중 초당 최대 한 번 세션 누적 횟수, 히스토리 저장 시 경과 시간과 누적 횟수 |
+| `error` | 입력 감지, 설정 및 기록 저장·조회·삭제 실패 |
+
+```sh
+RUST_LOG=debug rskeyviewer
+RUST_LOG=info,rskeyviewer::input=debug rskeyviewer
+RUST_LOG=info,rskeyviewer::storage=debug rskeyviewer
+tail -F ~/Library/Logs/rskeyviewer/rskeyviewer_rCURRENT.log
+```
+
+소스 실행 시 `RUST_LOG=debug cargo run --release` 사용. 로그 레벨은 실행 시 결정. 디버그 모드에서도 키 코드, 입력 문자, 개별 입력 순서, 마우스 좌표 및 활성 앱 정보 제외.
+
 ## 검증
 
 [벤치마크 실행 방법](./benchmark/README.md#macos-벤치마크-실행) · [성능 측정 이력](./benchmark/README.md) · [부분 렌더링 및 텍스트 캐싱 적용 후 재측정](./benchmark/2026-12-18-macos-03/README.md)

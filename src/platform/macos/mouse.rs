@@ -88,17 +88,19 @@ impl Viewer {
                 return;
             }
             tap.invalidate();
+            log::info!("Mouse monitoring stopped");
             *slot = None;
         }
         if enabled {
             *slot = subscribe();
             if slot.is_none() {
-                eprintln!("{}", tr().error.mouse_monitor);
+                log::error!("{}", tr().error.mouse_monitor);
                 if let Some(b) = self.status.button(self.window.mtm()) {
                     b.setTitle(&NSString::from_str(tr().menu.mouse_paused));
                 }
                 return;
             }
+            log::info!("Mouse monitoring started");
         }
         if monitoring && let Some(b) = self.status.button(self.window.mtm()) {
             b.setTitle(&NSString::from_str(tr().menu.active));

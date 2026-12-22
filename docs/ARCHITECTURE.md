@@ -49,6 +49,7 @@ flowchart TB
         storage -->|Record| stats
     end
     entry -->|macOS · platform::run| viewer
+    viewer --> logging["logging.rs<br/>로그 필터 · 파일 순환"]
     viewer --> keys
     viewer --> stats
     builtins --> presets
@@ -157,6 +158,13 @@ macOS 저장 경로는 `~/Library/Application Support/rskeyviewer/`. Windows 저
 - [redb 저장과 구간 조회](./STORAGE.md). 첫 입력 이후 60초 단위 일회성 저장 예약. 커밋 성공 후 메모리 정리. 작업 실패 시 재시도.
 - 세션 종료·정상 종료·프리셋 전환 시 입력이 있는 세션 저장. 설정 교체 실패 시 새로 생성한 세션만 삭제하고 기존 주기 저장분 유지. 강제 종료 시 미저장 기록 유실 가능.
 - 입력 문자열, 개별 입력 시각, 포인터 좌표, 활성 앱 정보는 저장 대상에서 제외.
+
+### 진단 로그
+
+- [logging.rs](../src/logging.rs)에서 `log`와 `flexi_logger` 초기화. `RUST_LOG` 기본값 `info`. 로그 디렉터리 초기화 실패 시 표준 오류 출력으로 전환
+- [입력 갱신](../src/platform/macos/ui.rs) 시 디버그 레벨 활성화 여부를 먼저 확인. 콜백 밖에서 세션 합계만 초당 최대 1회 기록. 별도 타이머 없음
+- [저장 처리](../src/storage.rs)에서 redb 커밋 완료 후 디버그 로그 기록. 히스토리 저장 실패는 오류 레벨로 처리
+- `--check-latency` 실행은 사용자 로그를 변경하지 않도록 로거 초기화 생략. [로그 위치와 실행 예시](../README.md#로그) 참조
 
 ## 7. 검증 계획
 

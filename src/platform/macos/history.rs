@@ -1,6 +1,10 @@
 use super::render::{fill, text};
 use super::ui::rect;
 use super::*;
+use crate::messages::{
+    common,
+    history::{self as history_text, clock},
+};
 use crate::stats::Record;
 use dispatch2::DispatchQueue;
 use objc2::sel;
@@ -10,12 +14,30 @@ use storage::Archive;
 const BARS: u64 = crate::stats::HISTORY_SECONDS;
 const ROWS: usize = 9;
 const FILES: usize = 12;
-fn clock(t: u64) -> String {
-    format!("{:02}:{:02}", t / 60, t % 60)
-}
+
+// 버튼 순서는 command:에서 사용하는 액션 태그와 일치해야 함
+const HISTORY_BUTTONS: [(&str, i32, i32, i32); 16] = [
+    (history_text::UP, 14, 477, 82),
+    (history_text::DOWN, 98, 477, 82),
+    (history_text::PREVIOUS, 220, 72, 80),
+    (history_text::NEXT, 300, 72, 80),
+    (history_text::UP, 736, 324, 44),
+    (history_text::DOWN, 780, 324, 44),
+    (history_text::CURRENT, 12, 14, 175),
+    (history_text::ALL_SECONDS, 388, 72, 115),
+    (history_text::PEAK, 507, 72, 70),
+    (history_text::END, 464, 14, 120),
+    (history_text::START, 584, 14, 110),
+    (history_text::RESET, 694, 14, 90),
+    (history_text::DELETE_SELECTED, 12, 524, 175),
+    (history_text::DELETE_ALL, 12, 556, 175),
+    (history_text::KEYBOARD, 220, 42, 100),
+    (common::MOUSE, 320, 42, 82),
+];
+
 fn date(ms: u64) -> String {
     let f = NSDateFormatter::new();
-    f.setDateFormat(Some(ns_string!("yyyy-MM-dd HH:mm:ss")));
+    f.setDateFormat(Some(ns_string!(history_text::DATE_FORMAT)));
     f.stringFromDate(&NSDate::dateWithTimeIntervalSince1970(ms as f64 / 1000.))
         .to_string()
 }
@@ -206,29 +228,9 @@ fn make_window(mtm: MainThreadMarker) -> Retained<NSWindow> {
         w.setReleasedWhenClosed(false);
         (w, objc2::msg_send![Chart::alloc(mtm),initWithFrame:frame])
     };
-    w.setTitle(ns_string!("Statistics & history"));
+    w.setTitle(ns_string!(common::HISTORY));
     w.setContentView(Some(&chart));
-    for (i, (title, x, y, width)) in [
-        ("↑", 14, 477, 82),
-        ("↓", 98, 477, 82),
-        ("‹ 60s", 220, 72, 80),
-        ("60s ›", 300, 72, 80),
-        ("↑", 736, 324, 44),
-        ("↓", 780, 324, 44),
-        ("Current session", 12, 14, 175),
-        ("All seconds", 388, 72, 115),
-        ("Peak", 507, 72, 70),
-        ("End session", 464, 14, 120),
-        ("Start new", 584, 14, 110),
-        ("Reset", 694, 14, 90),
-        ("Delete selected", 12, 524, 175),
-        ("Delete all", 12, 556, 175),
-        ("Keyboard", 220, 42, 100),
-        ("Mouse", 320, 42, 82),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (i, (title, x, y, width)) in HISTORY_BUTTONS.into_iter().enumerate() {
         // command: 액션은 이 차트의 버튼에서만 수신
         let b = unsafe {
             NSButton::buttonWithTitle_target_action(
@@ -362,7 +364,7 @@ impl Viewer {
         if self.history.busy.replace(true) {
             return;
         }
-        self.history.page.borrow_mut().notice = "Working…".into();
+        self.history.page.borrow_mut().notice = history_text::WORKING.into();
         self.history.refresh();
         std::thread::spawn(move || {
             let result = task();
@@ -414,8 +416,8 @@ impl Viewer {
     pub(super) fn confirm(&self, message: &str) -> bool {
         let alert = NSAlert::new(self.window.mtm());
         alert.setMessageText(&NSString::from_str(message));
-        alert.addButtonWithTitle(ns_string!("Cancel"));
-        alert.addButtonWithTitle(ns_string!("Confirm"));
+        alert.addButtonWithTitle(ns_string!(common::CANCEL));
+        alert.addButtonWithTitle(ns_string!(common::CONFIRM));
         alert.runModal() == 1001
     }
     fn delete(&self, all: bool) {
@@ -426,12 +428,7 @@ impl Viewer {
             p.archive.iter().map(|a| a.0.clone()).collect()
         };
         drop(p);
-        if files.is_empty()
-            || !self.confirm(&format!(
-                "Permanently delete {} saved session(s)?",
-                files.len()
-            ))
-        {
+        if files.is_empty() || !self.confirm(&history_text::confirm_delete(files.len())) {
             return;
         }
         self.job(
@@ -495,7 +492,7 @@ impl Viewer {
                     p.offset = Some(sec.saturating_sub(30))
                 }
             }
-            9 | 11 if p.archive.is_some() => p.notice = "Select Current session first.".into(),
+            9 | 11 if p.archive.is_some() => p.notice = history_text::SELECT_CURRENT.into(),
             9 => {
                 drop(p);
                 self.finish(false);
@@ -506,13 +503,12 @@ impl Viewer {
                 if stopped {
                     self.restart()
                 } else {
-                    self.history.page.borrow_mut().notice =
-                        "End the current session before starting a new one.".into()
+                    self.history.page.borrow_mut().notice = history_text::END_FIRST.into()
                 }
             }
             11 => {
                 drop(p);
-                if self.confirm("Discard current statistics and start over?") {
+                if self.confirm(history_text::CONFIRM_RESET) {
                     let s = self.state.borrow();
                     let checkpoint = s
                         .session
@@ -593,7 +589,7 @@ impl Viewer {
                         drop(s);
                         v.redraw();
                         let alert = NSAlert::new(v.window.mtm());
-                        alert.setMessageText(ns_string!("Save failed. Session retained."));
+                        alert.setMessageText(ns_string!(history_text::SAVE_FAILED));
                         alert.setInformativeText(&NSString::from_str(&err.to_string()));
                         alert.runModal();
                     }
@@ -613,22 +609,22 @@ impl Viewer {
         let live = p.archive.is_none();
         let r = p.archive.as_ref().map_or(&s.session.record, |a| &a.1);
         let status = if !live {
-            "Saved"
+            history_text::SAVED
         } else if s.session.stopped {
-            "Stopped"
+            history_text::STOPPED
         } else if !s.monitoring || s.editor.is_some() {
-            "Paused"
+            history_text::PAUSED
         } else {
             self.history.tick(elapsed);
-            "Live"
+            history_text::LIVE
         };
         let fg = NSColor::labelColor();
         let blue = NSColor::systemBlueColor();
         let soft = NSColor::controlBackgroundColor();
         let label = |value: &str, x, y, w| text(value, rect(x, y, w, 24), 13., &fg);
-        label(&format!("Saved sessions ({})", p.files.len()), 8, 52, 188);
+        label(&history_text::saved_sessions(p.files.len()), 8, 52, 188);
         if p.files.is_empty() {
-            label("No saved sessions", 8, 90, 188)
+            label(history_text::EMPTY, 8, 90, 188)
         }
         for (i, d) in p.dates.iter().skip(p.first).take(FILES).enumerate() {
             let a = rect(10, 84 + i as i32 * 32, 182, 30);
@@ -643,12 +639,7 @@ impl Viewer {
             }
         }
         label(
-            &format!(
-                "{}  ·  {}  ·  {}",
-                r.preset,
-                status,
-                clock(elapsed.as_secs())
-            ),
+            &history_text::session(&r.preset, status, elapsed.as_secs()),
             215,
             16,
             240,
@@ -670,17 +661,12 @@ impl Viewer {
             };
             if let Some((_, cached)) = p.older.as_ref().filter(|(key, _)| *key == request) {
                 let Some(old) = cached else {
-                    label(
-                        "Could not read history. Select All seconds to retry.",
-                        220,
-                        110,
-                        600,
-                    );
+                    label(history_text::READ_FAILED, 220, 110, 600);
                     return;
                 };
                 Some(old.counts(p.mouse))
             } else {
-                label("Loading…", 220, 110, 600);
+                label(history_text::LOADING, 220, 110, 600);
                 drop(p);
                 drop(s);
                 if !self.history.busy.get() {
@@ -698,16 +684,8 @@ impl Viewer {
             None
         };
         let r = r.counts(p.mouse);
-        let (unit, items) = if p.mouse {
-            ("clicks", "buttons")
-        } else {
-            ("presses", "keys")
-        };
-        let peak = r
-            .peak(elapsed)
-            .map_or("—".into(), |(sec, n)| format!("{n}/s at {}", clock(sec)));
         label(
-            &format!("{} {unit}     Peak {peak}", r.total()),
+            &history_text::summary(p.mouse, r.total(), r.peak(elapsed)),
             406,
             44,
             410,
@@ -722,8 +700,8 @@ impl Viewer {
         let last = end.min(first + BARS);
         let max = (first..last).map(at).max().unwrap_or(0).max(1);
         let detail = match p.hover.map(|index| first + index) {
-            Some(sec) if sec < last => format!("{}   ·   {} {unit}", clock(sec), at(sec)),
-            _ => format!("Scale  0 – {max}  / sec"),
+            Some(sec) if sec < last => history_text::detail(p.mouse, sec, at(sec)),
+            _ => history_text::scale(max),
         };
         label(&detail, 610, 74, 206);
         fill(rect(220, 110, 604, 162), &soft, 6.);
@@ -746,13 +724,13 @@ impl Viewer {
         }
         let rows = r.frequency_with(start, stop, from, older);
         let total = rows.iter().map(|x| x.1).sum::<u64>();
-        let range = if p.selected.is_some() {
-            format!("{} – {}", clock(start), clock(stop))
-        } else {
-            "All seconds".into()
-        };
         label(
-            &format!("{range}   ·   {total} {unit}   ·   {} {items}", rows.len()),
+            &history_text::selection(
+                p.mouse,
+                p.selected.map(|_| (start, stop)),
+                total,
+                rows.len(),
+            ),
             222,
             326,
             480,
@@ -770,10 +748,10 @@ impl Viewer {
                 )
             }
             label(&n.to_string(), 646, y, 96);
-            label(&format!("{:.1}%", ratio * 100.), 738, y, 84);
+            label(&history_text::percentage(ratio), 738, y, 84);
         }
         let hint = if p.notice.is_empty() {
-            "Drag bars to select  •  Shift + arrows to extend  •  Orange marks a partial second"
+            history_text::HINT
         } else {
             &p.notice
         };

@@ -1,3 +1,4 @@
+use crate::messages::error as errors;
 use crate::stats::{HISTORY_SECONDS, KEYBOARD_TOTAL, Record};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use std::{
@@ -52,7 +53,7 @@ pub fn save(dir: &Path, r: &Record) -> io::Result<Archive> {
                 } else {
                     io::ErrorKind::NotFound
                 },
-                "Session checkpoint mismatch",
+                errors::CHECKPOINT,
             ));
         }
         let mut points = tx.open_table(POINTS).map_err(io::Error::other)?;
@@ -191,7 +192,7 @@ pub fn read_window(file: &Archive, window: Option<&Window>) -> io::Result<Record
             if r.started_ms != id.0 || r.elapsed.as_secs() >= u64::MAX / 2 || !r.metadata_valid() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Invalid session metadata",
+                    errors::SESSION_METADATA,
                 ));
             }
             let points = tx.open_table(POINTS).map_err(io::Error::other)?;
@@ -261,7 +262,7 @@ pub fn read_window(file: &Archive, window: Option<&Window>) -> io::Result<Record
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Invalid session",
+            errors::INVALID_SESSION,
         ));
     }
     Ok(r)

@@ -1,5 +1,6 @@
 mod keys;
 mod layout;
+mod messages;
 #[cfg(target_os = "macos")]
 #[path = "platform/macos/mod.rs"]
 mod platform;

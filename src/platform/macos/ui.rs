@@ -1,6 +1,7 @@
 use super::render::{TileCache, fill, text};
 use super::*;
 use crate::layout::{HEIGHT, WIDTH};
+use crate::messages::{common, editor, error as errors, menu};
 use objc2::{runtime::AnyObject, sel};
 const BAR: i32 = 56;
 const PANEL_X: i32 = WIDTH + 24;
@@ -8,12 +9,12 @@ const PANEL_WIDTH: i32 = 288;
 const EDIT_WIDTH: i32 = PANEL_X + PANEL_WIDTH + 12;
 const EDIT_HEIGHT: i32 = HEIGHT + BAR + 12;
 const SECTIONS: [(&str, i32, i32); 6] = [
-    ("Keys & layout", 8, 62),
-    ("Mouse", 76, 108),
-    ("Counters", 190, 58),
-    ("Overlay", 254, 84),
-    ("Appearance", 344, 84),
-    ("Presets", 434, 124),
+    (editor::KEYS, 8, 62),
+    (common::MOUSE, 76, 108),
+    (editor::COUNTERS, 190, 58),
+    (editor::OVERLAY, 254, 84),
+    (editor::APPEARANCE, 344, 84),
+    (editor::PRESETS, 434, 124),
 ];
 pub(super) fn rect(x: i32, y: i32, w: i32, h: i32) -> NSRect {
     NSRect::new(NSPoint::new(x as _, y as _), NSSize::new(w as _, h as _))
@@ -44,8 +45,8 @@ define_class!(
                     v.recover_monitoring();
                     if !v.state.borrow().monitoring{
                         let alert=NSAlert::new(self.mtm());
-                        alert.setMessageText(ns_string!("Input monitoring paused"));
-                        alert.setInformativeText(ns_string!("Enable Input Monitoring in System Settings > Privacy & Security, then retry. If monitoring stays paused, restart rskeyviewer."));
+                        alert.setMessageText(ns_string!(errors::MONITORING_PAUSED));
+                        alert.setInformativeText(ns_string!(errors::MONITORING_HELP));
                         alert.runModal();
                     }
                 }
@@ -130,7 +131,7 @@ impl Canvas {
                 return;
             }
             if code >= MOUSE || labels::name(code).is_empty() {
-                e.message = "Unsupported key".into()
+                e.message = editor::UNSUPPORTED.into()
             } else {
                 match layout.add_sized(code, builtins::key_size(code)) {
                     Ok(i) => {
@@ -159,31 +160,31 @@ fn editor_buttons() -> [(&'static str, NSRect); 25] {
     let panel = |x, y, w| rect(PANEL_X + x, y, w, 32);
     // 배열 인덱스는 기존 action 태그와 일치해야 함
     [
-        ("Add keys", panel(8, keys + 26, 102)),
-        ("Remove", panel(110, keys + 26, 94)),
-        ("Grid", panel(216, keys + 26, 68)),
-        ("Counts", panel(18, counters + 24, 124)),
-        ("KPS", panel(154, counters + 24, 120)),
-        ("On top", panel(18, overlay + 23, 124)),
-        ("Clear BG", panel(154, overlay + 23, 120)),
-        ("Click thru", panel(18, overlay + 49, 124)),
-        ("Cancel", panel(8, EDIT_HEIGHT - 56, 136)),
-        ("Done", panel(144, EDIT_HEIGHT - 56, 136)),
-        ("Undo batch", rect(718, BAR - 40, 134, 32)),
-        ("Switch…", panel(8, presets + 24, 272)),
-        ("New", panel(8, presets + 56, 136)),
-        ("Duplicate", panel(144, presets + 56, 136)),
-        ("Rename", panel(8, presets + 88, 136)),
-        ("Delete", panel(144, presets + 88, 136)),
-        ("All keys…", panel(8, style + 22, 136)),
-        ("Selected…", panel(144, style + 22, 136)),
-        ("Use common", panel(8, style + 50, 272)),
-        ("Left", panel(18, mouse + 22, 124)),
-        ("Right", panel(154, mouse + 22, 120)),
-        ("Middle", panel(18, mouse + 48, 124)),
-        ("Button 4", panel(154, mouse + 48, 120)),
-        ("Button 5", panel(18, mouse + 74, 124)),
-        ("Show CPS", panel(154, mouse + 74, 124)),
+        (editor::ADD, panel(8, keys + 26, 102)),
+        (editor::REMOVE, panel(110, keys + 26, 94)),
+        (editor::GRID, panel(216, keys + 26, 68)),
+        (editor::COUNTS, panel(18, counters + 24, 124)),
+        (common::KPS, panel(154, counters + 24, 120)),
+        (editor::ON_TOP, panel(18, overlay + 23, 124)),
+        (editor::CLEAR_BACKGROUND, panel(154, overlay + 23, 120)),
+        (editor::CLICK_THROUGH, panel(18, overlay + 49, 124)),
+        (common::CANCEL, panel(8, EDIT_HEIGHT - 56, 136)),
+        (editor::DONE, panel(144, EDIT_HEIGHT - 56, 136)),
+        (editor::UNDO_BATCH, rect(718, BAR - 40, 134, 32)),
+        (editor::SWITCH, panel(8, presets + 24, 272)),
+        (editor::NEW, panel(8, presets + 56, 136)),
+        (editor::DUPLICATE, panel(144, presets + 56, 136)),
+        (editor::RENAME, panel(8, presets + 88, 136)),
+        (editor::DELETE, panel(144, presets + 88, 136)),
+        (editor::ALL_KEYS, panel(8, style + 22, 136)),
+        (editor::SELECTED, panel(144, style + 22, 136)),
+        (editor::USE_COMMON, panel(8, style + 50, 272)),
+        (editor::LEFT, panel(18, mouse + 22, 124)),
+        (editor::RIGHT, panel(154, mouse + 22, 120)),
+        (editor::MIDDLE, panel(18, mouse + 48, 124)),
+        (editor::BUTTON_4, panel(154, mouse + 48, 120)),
+        (editor::BUTTON_5, panel(18, mouse + 74, 124)),
+        (editor::SHOW_CPS, panel(154, mouse + 74, 124)),
     ]
 }
 
@@ -208,7 +209,7 @@ pub(super) fn create(mtm: MainThreadMarker) -> Result<Controls, &'static str> {
         (w, objc2::msg_send![Canvas::alloc(mtm),initWithFrame:frame])
     };
     window.setContentView(Some(&canvas));
-    window.setTitle(ns_string!("rskeyviewer"));
+    window.setTitle(ns_string!(common::APP));
     let mut buttons = vec![];
     for (i, (title, frame)) in editor_buttons().into_iter().enumerate() {
         // action:의 인자는 해당 버튼이며 캔버스는 창과 함께 유지
@@ -229,18 +230,19 @@ pub(super) fn create(mtm: MainThreadMarker) -> Result<Controls, &'static str> {
         buttons.push(button);
     }
     let status = NSStatusBar::systemStatusBar().statusItemWithLength(-1.);
-    let b = status.button(mtm).ok_or("Menu bar unavailable")?;
-    b.setTitle(ns_string!("RS Keys"));
+    let b = status.button(mtm).ok_or(errors::MENU_BAR)?;
+    b.setTitle(ns_string!(menu::ACTIVE));
     // NSMenuItem은 하나의 메뉴에만 속하므로 두 진입점에 각각 생성
     let commands = || {
-        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("rskeyviewer"));
-        for (title, action) in [
-            (ns_string!("Edit layout"), sel!(editLayout:)),
-            (ns_string!("Switch preset…"), sel!(switchPreset:)),
-            (ns_string!("Statistics & history"), sel!(showHistory:)),
-            (ns_string!("Retry input monitoring"), sel!(retryMonitoring:)),
-            (ns_string!("Quit"), sel!(quitApp:)),
-        ] {
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!(common::APP));
+        let menu_items = [
+            (ns_string!(menu::EDIT), sel!(editLayout:)),
+            (ns_string!(menu::SWITCH), sel!(switchPreset:)),
+            (ns_string!(common::HISTORY), sel!(showHistory:)),
+            (ns_string!(menu::RETRY), sel!(retryMonitoring:)),
+            (ns_string!(menu::QUIT), sel!(quitApp:)),
+        ];
+        for (title, action) in menu_items {
             // 메뉴 항목의 대상은 창과 함께 유지되는 캔버스
             unsafe {
                 let item =
@@ -253,7 +255,7 @@ pub(super) fn create(mtm: MainThreadMarker) -> Result<Controls, &'static str> {
     status.setMenu(Some(&commands()));
     let bar = NSMenu::new(mtm);
     let app_item = NSMenuItem::new(mtm);
-    app_item.setTitle(ns_string!("rskeyviewer"));
+    app_item.setTitle(ns_string!(common::APP));
     bar.addItem(&app_item);
     app_item.setSubmenu(Some(&commands()));
     NSApplication::sharedApplication(mtm).setMainMenu(Some(&bar));
@@ -335,7 +337,7 @@ impl Viewer {
                     let mut next = presets.clone();
                     next.update(layout.clone());
                     if let Err(err) = next.save(&self.path) {
-                        e.message = format!("Save failed: {err}");
+                        e.message = common::save_failed(err);
                         self.redraw();
                         return;
                     }
@@ -401,22 +403,17 @@ impl Viewer {
         self.buttons[24].setEnabled(!batch && l.has_mouse());
         self.buttons[24].setState(l.show_cps() as _);
         self.buttons[0].setTitle(if batch {
-            ns_string!("Finish")
+            ns_string!(editor::FINISH)
         } else {
-            ns_string!("Add keys")
+            ns_string!(editor::ADD)
         });
-        for (b, on) in
-            self.buttons[2..8]
-                .iter()
-                .zip([l.grid, l.counts, l.kps, l.top, l.clear, l.passthrough])
-        {
+        let toggles = [l.grid, l.counts, l.kps, l.top, l.clear, l.passthrough];
+        for (b, on) in self.buttons[2..8].iter().zip(toggles) {
             b.setState(on as _);
         }
         if edit {
-            self.window.setTitle(&NSString::from_str(&format!(
-                "rskeyviewer · {}",
-                s.presets.active
-            )))
+            let title = editor::window_title(&s.presets.active);
+            self.window.setTitle(&NSString::from_str(&title));
         }
         // 편집 창을 가운데로 옮겨도 보기 복귀 시 기존 오버레이 위치 유지
         if edit && self.window.styleMask() == NSWindowStyleMask::Borderless {
@@ -480,8 +477,8 @@ define_class!(
                 let area = self.bounds();
                 fill(area, &NSColor::darkGrayColor(), 6.);
                 let l=&v.state.borrow().layout;
-                if l.kps { v.displayed_kps.draw(self, 0, "KPS"); }
-                if l.show_cps() { v.displayed_cps.draw(self, if l.kps {88} else {0}, "CPS"); }
+                if l.kps { v.displayed_kps.draw(self, 0, common::KPS); }
+                if l.show_cps() { v.displayed_cps.draw(self, if l.kps {88} else {0}, common::CPS); }
             })
         }
     }
@@ -584,7 +581,7 @@ impl Viewer {
             self.schedule();
             let a = self.canvas.bounds();
             fill(a, &NSColor::darkGrayColor(), 6.);
-            text("Paused · RS Paused → Retry", a, 14., &NSColor::whiteColor());
+            text(editor::PAUSED, a, 14., &NSColor::whiteColor());
             return;
         }
         let y0 = if edit { BAR } else { 12 };
@@ -606,13 +603,13 @@ impl Viewer {
             let hint = if !e.message.is_empty() {
                 &e.message
             } else if e.batch.is_some() {
-                "Press keys to add them, then click Finish."
+                editor::BATCH_HINT
             } else if e.first_run && !s.layout.tiles.is_empty() {
-                "Done starts counting all displayed keys. Use Switch to choose a smaller layout."
+                editor::FIRST_RUN_HINT
             } else if s.layout.tiles.is_empty() {
-                "Click Add keys to start. Use RS Keys in the menu bar to return here."
+                editor::EMPTY_HINT
             } else {
-                "Drag a key to move it or its lower-right corner to resize."
+                editor::DRAG_HINT
             };
             text(
                 hint,
@@ -623,7 +620,7 @@ impl Viewer {
             if e.batch.is_none() {
                 let a = rect(718, BAR - 39, 134, 30);
                 fill(a, &NSColor::controlBackgroundColor(), 7.);
-                text("Hold to preview", a, 13., &NSColor::labelColor());
+                text(editor::PREVIEW, a, 13., &NSColor::labelColor());
             }
             fill(
                 rect(12, BAR, WIDTH, HEIGHT),

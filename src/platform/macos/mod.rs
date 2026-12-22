@@ -1,19 +1,22 @@
 mod appearance;
 mod builtins;
-use crate::presets::{Presets, Style};
 #[cfg(feature = "latency-check")]
 mod fade_probe;
 mod history;
-use crate::{stats::Session, storage};
 mod labels;
 #[cfg(any(test, feature = "latency-check"))]
 mod latency;
 mod mouse;
 mod render;
 mod ui;
+
 use crate::{
     keys::{Key, Kps},
     layout::{INPUTS, Layout, MOUSE, Tile},
+    messages::{error as errors, menu},
+    presets::{Presets, Style},
+    stats::Session,
+    storage,
 };
 use block2::RcBlock;
 use objc2::{ClassType, MainThreadOnly, define_class, rc::Retained, runtime::ProtocolObject};
@@ -290,7 +293,7 @@ impl Viewer {
             path,
             history: history::History::default(),
         };
-        VIEWER.with(|slot| slot.set(v).map_err(|_| "Viewer already initialized"))
+        VIEWER.with(|slot| slot.set(v).map_err(|_| errors::ALREADY_INITIALIZED))
     }
     fn monitoring_ready(&self) -> bool {
         self.tap.as_ref().is_some_and(|tap| {
@@ -319,9 +322,9 @@ impl Viewer {
         drop(s);
         if let Some(button) = self.status.button(self.window.mtm()) {
             button.setTitle(if ready {
-                ns_string!("RS Keys")
+                ns_string!(menu::ACTIVE)
             } else {
-                ns_string!("RS Paused")
+                ns_string!(menu::PAUSED)
             });
         }
         self.update_mouse();
@@ -459,7 +462,7 @@ unsafe extern "C-unwind" fn on_event(
 }
 
 pub fn run() -> Result<(), &'static str> {
-    let mtm = MainThreadMarker::new().ok_or("Main thread required")?;
+    let mtm = MainThreadMarker::new().ok_or(errors::MAIN_THREAD)?;
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--check-latency")
@@ -469,14 +472,11 @@ pub fn run() -> Result<(), &'static str> {
         #[cfg(not(feature = "latency-check"))]
         return Err("Rebuild with --features latency-check");
     }
-    let path = PathBuf::from(std::env::var_os("HOME").ok_or("Missing home directory")?)
+    let path = PathBuf::from(std::env::var_os("HOME").ok_or(errors::HOME)?)
         .join("Library/Application Support/rskeyviewer/settings.json");
-    let (presets, first_run) = builtins::load(&path)
-        .map_err(|_| "Unable to read settings.json. Original settings preserved.")?;
+    let (presets, first_run) = builtins::load(&path).map_err(|_| errors::READ_SETTINGS)?;
     if !CGPreflightListenEventAccess() && !CGRequestListenEventAccess() {
-        return Err(
-            "Allow Input Monitoring in System Settings > Privacy & Security, then restart rskeyviewer.",
-        );
+        return Err(errors::ALLOW_INPUT);
     }
     let app = NSApplication::sharedApplication(mtm);
     // 메인 스레드에서 인스턴스 필드가 없는 대리 객체 생성
@@ -496,9 +496,9 @@ pub fn run() -> Result<(), &'static str> {
             std::ptr::null_mut(),
         )
     }
-    .ok_or("Unable to start keyboard monitoring")?;
-    let source = CFMachPort::new_run_loop_source(None, Some(&tap), 0)
-        .ok_or("Unable to create input source")?;
+    .ok_or(errors::KEYBOARD_MONITOR)?;
+    let source =
+        CFMachPort::new_run_loop_source(None, Some(&tap), 0).ok_or(errors::INPUT_SOURCE)?;
     Viewer::install(mtm, Some(tap), path, presets)?;
     with_view(|v| {
         v.window

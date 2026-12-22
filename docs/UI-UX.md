@@ -13,7 +13,9 @@ macOS 구현 · Windows 예정 · [기능 명세](./FEATURES.md) · [기술 아�
 | 통계 | **Statistics & history** | 창 닫기 | 진행 중인 세션은 계속 집계 |
 | 기록 상세 | 통계 창의 저장 목록에서 선택 | **Current session** | 과거 기록은 고정 |
 
-앱 활성화 시 Apple 로고 옆 **rskeyviewer** 메뉴와 오른쪽 **RS Keys** 상태 메뉴에서 동일하게 **Edit layout**, **Switch preset…**, **Statistics & history**, **Retry input monitoring**, **Quit** 제공. 클릭 통과 중에도 **Edit layout**으로 복귀 가능.
+앱 활성화 시 Apple 로고 옆 **rskeyviewer** 메뉴와 오른쪽 **RS Keys** 상태 메뉴에서 동일하게 **About rskeyviewer**, **Edit layout**, **Switch preset…**, **Statistics & history**, **Retry input monitoring**, **Quit** 제공. 클릭 통과 중에도 **Edit layout**으로 복귀 가능.
+
+두 메뉴의 첫 항목 **About rskeyviewer**(한국어 **rskeyviewer 정보**) 선택 시 macOS 표준 정보 패널에 앱 이름과 빌드 시점의 `Cargo.toml` 패키지 버전 표시.
 
 ## 2. 편집 화면
 

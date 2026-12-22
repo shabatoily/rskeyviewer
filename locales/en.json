@@ -14,6 +14,7 @@
     "active": "RS Keys",
     "paused": "RS Paused",
     "mouse_paused": "RS Mouse Paused",
+    "about": "About rskeyviewer",
     "edit": "Edit layout",
     "switch": "Switch preset…",
     "retry": "Retry input monitoring",

@@ -32,6 +32,19 @@ define_class!(
         fn accepts(&self)->bool{true}
         #[unsafe(method(drawRect:))]
         fn draw(&self,dirty:NSRect){with_view(|v|v.draw(dirty))}
+        #[unsafe(method(showAbout:))]
+        fn show_about(&self, _: &AnyObject) {
+            let app = NSApplication::sharedApplication(self.mtm());
+            app.activate();
+            // 단독 바이너리에는 Info.plist가 없으므로 AppKit의 두 옵션에 NSString을 직접 전달
+            unsafe {
+                let options = NSDictionary::<NSAboutPanelOptionKey, AnyObject>::from_slices(
+                    &[NSAboutPanelOptionApplicationName, NSAboutPanelOptionApplicationVersion],
+                    &[ns_string!(env!("CARGO_PKG_NAME")), ns_string!(env!("CARGO_PKG_VERSION"))],
+                );
+                app.orderFrontStandardAboutPanelWithOptions(&options);
+            }
+        }
         #[unsafe(method(editLayout:))]
         fn edit_layout(&self,_:&AnyObject){with_view(Viewer::edit)}
         #[unsafe(method(switchPreset:))]
@@ -242,6 +255,7 @@ pub(super) fn create(mtm: MainThreadMarker) -> Result<Controls, &'static str> {
     let commands = || {
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(tr().common.app));
         let menu_items = [
+            (tr().menu.about, sel!(showAbout:)),
             (tr().menu.edit, sel!(editLayout:)),
             (tr().menu.switch, sel!(switchPreset:)),
             (tr().common.history, sel!(showHistory:)),
@@ -259,6 +273,7 @@ pub(super) fn create(mtm: MainThreadMarker) -> Result<Controls, &'static str> {
                 item.setTarget(Some(&canvas));
             }
         }
+        menu.insertItem_atIndex(&NSMenuItem::separatorItem(mtm), 1);
         menu
     };
     status.setMenu(Some(&commands()));
